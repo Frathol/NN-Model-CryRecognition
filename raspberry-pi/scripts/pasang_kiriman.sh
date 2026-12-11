@@ -1,41 +1,46 @@
 #!/usr/bin/env bash
 # =====================================================================
-#  Pasang kiriman dashboard + fsm.py (Code Blue & detak jantung) di Pi.
-#  Dipanggil otomatis oleh kirim_ke_pi.ps1 dari laptop, atau manual:
-#    bash ~/kiriman-code-blue/pasang_kiriman.sh                 # cari repo otomatis
-#    bash ~/kiriman-code-blue/pasang_kiriman.sh /home/pi/repo   # sebut folder repo
+#  Pasang kiriman proyek dari laptop di Raspberry Pi.
+#  Dipanggil otomatis oleh kirim_ke_pi.ps1, atau manual dari folder kiriman:
+#    bash ~/kiriman-code-blue/raspberry-pi/scripts/pasang_kiriman.sh            # cari repo otomatis
+#    bash ~/kiriman-code-blue/raspberry-pi/scripts/pasang_kiriman.sh <folder-repo>
 #
-#  Yang dilakukan:
-#   1. Backup dashboard di /var/www/smart-incubator, fsm.py, dan ACL Mosquitto
-#      ke ~/backup-pi_<tanggal>.
-#   2. Salin dashboard ke repo dan ke /var/www/smart-incubator.
-#   3. Salin fsm.py dan test_alarm_scenarios.py ke repo.
-#   4. Bila belum ada: buat akun MQTT 'fsm' dan izinnya di ACL, dan izinkan ESP32
-#      membaca status tangisan (incubator/cry/state dan incubator/cry/status).
-#   5. Pasang / jalankan ulang layanan fsm (systemd user service).
+#  Isi kiriman memakai susunan folder yang sama dengan repo. Yang dilakukan:
+#   1. Backup file repo yang akan ditimpa, dashboard di /var/www/smart-incubator,
+#      ACL Mosquitto dan layanan fsm ke ~/backup-pi_<tanggal>.
+#   2. Salin semua file kiriman ke repo (config.yaml cry-recognition TIDAK disentuh).
+#   3. Salin dashboard ke /var/www/smart-incubator.
+#   4. Pasang ACL repo ke /etc/mosquitto bila tidak menghapus akun yang sedang dipakai.
+#   5. Bila belum ada: akun MQTT 'fsm' dan izin ESP32 membaca status tangisan.
+#   6. Jalankan ulang cry-recognition bila cry_service.py berubah, dan layanan fsm.
 # =====================================================================
 set -euo pipefail
 
-K="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"   # akar folder kiriman
 REPO="${1:-}"
 WEB_ROOT="${WEB_ROOT:-/var/www/smart-incubator}"
 ACL="${ACL:-/etc/mosquitto/smart-incubator.acl}"
+ACL_OWNER="${ACL_OWNER:-root:mosquitto}"
 PASSWD="${PASSWD:-/etc/mosquitto/passwd}"
 CONF_DIR="$HOME/.config/smart-incubator"
 UNIT="$HOME/.config/systemd/user/fsm.service"
+CRY_SVC="raspberry-pi/cry-recognition/cry_service.py"
+KEEP="raspberry-pi/cry-recognition/config.yaml"   # berisi password layanan di Pi -> jangan ditimpa
 
 step() { echo -e "\n\033[1;36m==> $*\033[0m"; }
 warn() { echo -e "\033[1;33m[!] $*\033[0m"; }
 
 [[ $EUID -eq 0 ]] && { echo "Jalankan sebagai user biasa (bukan root/sudo)."; exit 1; }
+[[ -f "$BASE/raspberry-pi/systemd/fsm.service" ]] || { echo "Isi kiriman tidak lengkap di $BASE."; exit 1; }
 
-# File dari Windows bisa berakhiran CRLF; systemd tidak menerimanya
-sed -i 's/\r$//' "$K/fsm.service"
+# File dari Windows bisa berakhiran CRLF; bash dan systemd tidak menerimanya
+find "$BASE" -type f \( -name '*.sh' -o -name '*.service' -o -name '*.acl' -o -name '*.py' \
+     -o -name '*.yaml' -o -name '.gitignore' \) -exec sed -i 's/\r$//' {} +
 
 # ---------------------------------------------------------------------
 step "Mencari folder repo di Pi"
 if [[ -z "$REPO" ]]; then
-  mapfile -t found < <(find "$HOME" -maxdepth 4 -type f -name fsm.py -not -path "$K/*" \
+  mapfile -t found < <(find "$HOME" -maxdepth 4 -type f -name fsm.py -not -path "$BASE/*" \
                          -not -path '*/backup*' -not -path '*/.venv/*' 2>/dev/null \
                        | while read -r f; do d=$(dirname "$f"); [[ -d "$d/raspberry-pi/dashboard" ]] && echo "$d"; done)
   if (( ${#found[@]} == 0 )); then
@@ -74,42 +79,77 @@ REPO="$(cd "$REPO" && pwd)"
 echo "Repo: $REPO"
 CRY_DIR="$REPO/raspberry-pi/cry-recognition"
 
+mapfile -t FILES < <(cd "$BASE" && find . -type f ! -name 'kiriman.tgz' | sed 's|^\./||' | sort)
+FILES=("${FILES[@]/#$KEEP/}")   # buang config.yaml bila ikut terkirim
+mapfile -t FILES < <(printf '%s\n' "${FILES[@]}" | sed '/^$/d')
+
 # ---------------------------------------------------------------------
 B="$HOME/backup-pi_$(date +%Y%m%d_%H%M%S)"
 step "Backup versi yang sekarang ke $B"
 mkdir -p "$B/www" "$B/repo"
 [[ -d "$WEB_ROOT" ]] && sudo cp -a "$WEB_ROOT/." "$B/www/"
-cp -a "$REPO/raspberry-pi/dashboard" "$B/repo/"
-[[ -f "$REPO/fsm.py" ]] && cp -a "$REPO/fsm.py" "$B/repo/"
-sudo test -f "$ACL" && sudo cp "$ACL" "$B/"
+for f in "${FILES[@]}"; do
+  if [[ -f "$REPO/$f" ]]; then mkdir -p "$B/repo/$(dirname "$f")"; cp -a "$REPO/$f" "$B/repo/$f"; fi
+done
+sudo test -f "$ACL" && sudo cp "$ACL" "$B/etc-smart-incubator.acl"
 [[ -f "$UNIT" ]] && cp "$UNIT" "$B/"
 sudo chown -R "$(id -un):$(id -gn)" "$B"
 cat > "$B/KEMBALIKAN.txt" <<TXT
 Mengembalikan versi sebelum kiriman $(date '+%Y-%m-%d %H:%M'):
+  cp -a $B/repo/. $REPO/
   sudo cp -a $B/www/. $WEB_ROOT/
-  cp -a $B/repo/dashboard/. $REPO/raspberry-pi/dashboard/
-  cp $B/repo/fsm.py $REPO/fsm.py && systemctl --user restart fsm
+  sudo cp $B/etc-smart-incubator.acl $ACL && sudo systemctl restart mosquitto
+  systemctl --user restart fsm cry-recognition
+File yang sebelumnya belum ada di repo tidak dihapus otomatis.
 TXT
 
 # ---------------------------------------------------------------------
-step "Memasang dashboard"
-cp "$K"/dashboard/* "$REPO/raspberry-pi/dashboard/"
+step "Menyalin file proyek ke repo"
+cry_before=$(md5sum "$REPO/$CRY_SVC" 2>/dev/null | cut -d' ' -f1 || true)
+n_new=0; n_upd=0; n_same=0
+for f in "${FILES[@]}"; do
+  if [[ ! -f "$REPO/$f" ]]; then
+    echo "  baru       $f"; n_new=$((n_new + 1))
+  elif cmp -s "$BASE/$f" "$REPO/$f"; then
+    n_same=$((n_same + 1)); continue
+  else
+    echo "  diperbarui $f"; n_upd=$((n_upd + 1))
+  fi
+  mkdir -p "$REPO/$(dirname "$f")"
+  cp "$BASE/$f" "$REPO/$f"
+done
+echo "Baru: $n_new, diperbarui: $n_upd, sudah sama: $n_same. ($KEEP di Pi tidak diubah)"
+
+step "Memasang dashboard ke $WEB_ROOT"
 sudo mkdir -p "$WEB_ROOT"
-sudo cp "$K"/dashboard/* "$WEB_ROOT/"
+sudo cp "$BASE"/raspberry-pi/dashboard/* "$WEB_ROOT/"
 ls -1 "$WEB_ROOT"
 
-step "Memasang fsm.py dan skrip uji"
-cp "$K/fsm.py" "$REPO/fsm.py"
-mkdir -p "$REPO/raspberry-pi/scripts" "$REPO/raspberry-pi/systemd"
-cp "$K/test_alarm_scenarios.py" "$REPO/raspberry-pi/scripts/"
-cp "$K/fsm.service" "$REPO/raspberry-pi/systemd/fsm.service"
-
 # ---------------------------------------------------------------------
-step "Akun MQTT 'fsm'"
+step "ACL Mosquitto"
 if ! sudo test -f "$ACL"; then
   warn "ACL $ACL tidak ditemukan. Jalankan setup_pi.sh dulu."; exit 1
 fi
 acl_changed=0
+REPO_ACL="$REPO/raspberry-pi/mosquitto/smart-incubator.acl"
+if [[ ! -f "$REPO_ACL" ]]; then
+  echo "ACL repo tidak ada; ACL aktif tidak diubah."
+elif sudo cmp -s "$REPO_ACL" "$ACL"; then
+  echo "ACL aktif sudah sama dengan ACL repo."
+else
+  missing=$(comm -23 <(sudo grep -E '^user ' "$ACL" | awk '{print $2}' | sort -u) \
+                     <(grep -E '^user ' "$REPO_ACL" | awk '{print $2}' | sort -u))
+  if [[ -n "$missing" ]]; then
+    warn "ACL aktif punya akun yang tidak ada di ACL repo: $(echo $missing). ACL aktif tidak ditimpa."
+  else
+    sudo cp "$REPO_ACL" "$ACL"
+    sudo chown "$ACL_OWNER" "$ACL"; sudo chmod 640 "$ACL"
+    echo "ACL repo dipasang ke $ACL (yang lama ada di backup)."
+    acl_changed=1
+  fi
+fi
+
+step "Akun MQTT 'fsm'"
 if sudo grep -q '^user fsm' "$ACL" && [[ -f "$CONF_DIR/fsm.env" ]]; then
   echo "Sudah ada, tidak diubah."
 else
@@ -144,13 +184,27 @@ fi
 if (( acl_changed )); then
   sudo systemctl restart mosquitto
   sleep 2
+  echo "mosquitto: $(systemctl is-active mosquitto)"
 fi
 
 # ---------------------------------------------------------------------
+step "Layanan deteksi tangisan (cry-recognition)"
+cry_after=$(md5sum "$REPO/$CRY_SVC" 2>/dev/null | cut -d' ' -f1 || true)
+if [[ "$cry_before" == "$cry_after" ]]; then
+  echo "cry_service.py tidak berubah; layanan tidak dijalankan ulang."
+elif systemctl --user cat cry-recognition >/dev/null 2>&1; then
+  systemctl --user restart cry-recognition
+  sleep 5
+  echo "cry-recognition: $(systemctl --user is-active cry-recognition)"
+  journalctl --user -u cry-recognition -n 6 --no-pager -o cat || true
+else
+  echo "Layanan cry-recognition belum terpasang; lewati."
+fi
+
 step "Layanan fsm"
 PY="$CRY_DIR/.venv/bin/python"
 mkdir -p "$(dirname "$UNIT")"
-sed -e "s|__CRY_DIR__|$CRY_DIR|g" -e "s|__FSM_PY__|$REPO/fsm.py|g" "$K/fsm.service" > "$UNIT"
+sed -e "s|__CRY_DIR__|$CRY_DIR|g" -e "s|__FSM_PY__|$REPO/fsm.py|g" "$BASE/raspberry-pi/systemd/fsm.service" > "$UNIT"
 if [[ ! -x "$PY" ]]; then
   warn "venv $CRY_DIR/.venv tidak ada; memakai python3 sistem (butuh paho-mqtt)."
   sed -i "s|$CRY_DIR/.venv/bin/python|/usr/bin/python3|" "$UNIT"
@@ -159,13 +213,13 @@ systemctl --user daemon-reload
 systemctl --user enable fsm >/dev/null 2>&1
 systemctl --user restart fsm
 main=$(systemctl --user show -p MainPID --value fsm 2>/dev/null || echo 0)
-others=$(pgrep -af 'fsm\.py' | awk -v m="$main" '$1 != m' || true)
+others=$(pgrep -af 'python[0-9.]* .*fsm\.py' | awk -v m="$main" '$1 != m' || true)
 sudo loginctl enable-linger "$(id -un)"
 sleep 5
 echo "fsm: $(systemctl --user is-active fsm)"
 journalctl --user -u fsm -n 6 --no-pager -o cat || true
 if [[ -n "$others" ]]; then
-  warn "Sebelumnya ada fsm.py lain yang jalan manual (bukan dari layanan):"
+  warn "Ada fsm.py lain yang jalan manual (bukan dari layanan):"
   echo "$others"
   warn "Hentikan yang manual itu supaya tidak ada dua mesin alarm."
 fi
@@ -177,7 +231,7 @@ cat <<TXT
 Dashboard : http://${IP:-<ip-pi>}/   (tekan Ctrl+Shift+R di browser)
 Masuk     : akun MQTT 'dashboard' dan password-nya
 Backup    : $B   (cara mengembalikan ada di KEMBALIKAN.txt)
-Log fsm   : journalctl --user -u fsm -f
+Log       : journalctl --user -u fsm -f    |    journalctl --user -u cry-recognition -f
 Uji alarm : matikan ESP32, lalu
             MQTT_PASSWORD='<pw admin>' python3 $REPO/raspberry-pi/scripts/test_alarm_scenarios.py
 TXT
