@@ -72,6 +72,61 @@
     renderAlarms();
   }
 
+  // ------------------------------------------------------------------
+  //  Audible & browser notification for low battery (<= 20%)
+  // ------------------------------------------------------------------
+  let audioCtx = null;
+  let lastBattBeepAt = 0;
+  function ensureAudioCtx() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!audioCtx) audioCtx = new AC();
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+    return audioCtx;
+  }
+  ["click", "keydown", "touchstart"].forEach((ev) =>
+    window.addEventListener(ev, () => {
+      ensureAudioCtx();
+      if ("Notification" in window && Notification.permission === "default") {
+        Notification.requestPermission().catch(() => {});
+      }
+    }, { once: true, passive: true })
+  );
+
+  function notifyBatteryLow(soc, socMin, isNewTransition) {
+    const now = Date.now();
+    // Play double-beep notification sound on transition or every 10 s while <= 20%
+    if (isNewTransition || now - lastBattBeepAt >= 10000) {
+      lastBattBeepAt = now;
+      try {
+        const ctx = ensureAudioCtx();
+        if (ctx) {
+          [0, 0.22].forEach((offset, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.value = i === 0 ? 880 : 660;
+            gain.gain.setValueAtTime(0.0001, ctx.currentTime + offset);
+            gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + offset + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + offset + 0.18);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(ctx.currentTime + offset);
+            osc.stop(ctx.currentTime + offset + 0.19);
+          });
+        }
+      } catch { /* audio blocked until user interaction */ }
+    }
+    if (isNewTransition && "Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("Smart Incubator — Battery Low", {
+          body: `Battery at ${fmt(soc, 0)}% (≤ ${socMin}%). Please connect mains power.`,
+          tag: "incubator-battery-low",
+        });
+      } catch { /* ignore */ }
+    }
+  }
+
   function renderAlarms() {
     const list = [...state.alarms.values()].sort((a, b) =>
       (a.level === "critical" ? 0 : 1) - (b.level === "critical" ? 0 : 1));
@@ -93,16 +148,16 @@
   //  fallback for when fsm.py is not running.
   // ------------------------------------------------------------------
   const FSM_INFO = {
-    CODE_BLUE:        ["critical", "Code Blue"],
-    VITAL_SIGN_ALERT: ["warning",  "Heart rate above normal"],   // fsm.py: 161–180 BPM, not crying, for 3 min
-    THERMAL_HAZARD:   ["critical", "Temperature out of range"],
-    HUMIDITY_HAZARD:  ["critical", "Humidity out of range"],
-    MAINS_FAIL:       ["warning",  "Mains power lost"],
-    SENSOR_FAULT:     ["warning",  "Sensor fault"],
-    CRYING_DISTRESS:  ["critical", "Baby crying"],
-    INACTIVITY_INFO:  ["warning",  "No movement"],
-    POWER_WARNING:    ["warning",  "Battery low"],
-    IDLE_NORMAL:      ["normal",   "All readings within limits"],
+    CODE_BLUE: ["critical", "Code Blue"],
+    VITAL_SIGN_ALERT: ["warning", "Heart rate above normal"],   // fsm.py: 161–180 BPM, not crying, for 3 min
+    THERMAL_HAZARD: ["critical", "Temperature out of range"],
+    HUMIDITY_HAZARD: ["critical", "Humidity out of range"],
+    MAINS_FAIL: ["warning", "Mains power lost"],
+    SENSOR_FAULT: ["warning", "Sensor fault"],
+    CRYING_DISTRESS: ["critical", "Baby crying"],
+    INACTIVITY_INFO: ["warning", "No movement"],
+    POWER_WARNING: ["warning", "Battery low"],
+    IDLE_NORMAL: ["normal", "All readings within limits"],
   };
   const fsmName = (s) => (FSM_INFO[s] ? FSM_INFO[s][1] : s);
   const fsmFresh = () => state.fsm !== null && Date.now() - state.lastFsmAt < CFG.fsmTimeoutSec * 1000;
@@ -219,17 +274,42 @@
     },
   };
 
-  function makeChart(canvasId, series, yOpts = {}) {
+  // Alarm limits drawn behind the lines: chart._bands = [{min, max, label}] in data units.
+  const limitBands = {
+    id: "limitBands",
+    beforeDatasetsDraw(chart) {
+      const bands = chart._bands;
+      if (!bands || !bands.length) return;
+      const { ctx, chartArea: a, scales: { y } } = chart;
+      const fill = css("--accent-soft"), line = css("--accent");
+      ctx.save();
+      ctx.beginPath(); ctx.rect(a.left, a.top, a.right - a.left, a.bottom - a.top); ctx.clip();
+      ctx.font = `12px ${css("--font")}`; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+      for (const b of bands) {
+        const top = y.getPixelForValue(b.max), bot = y.getPixelForValue(b.min);
+        ctx.fillStyle = fill; ctx.fillRect(a.left, top, a.right - a.left, bot - top);
+        ctx.strokeStyle = line; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(a.left, top); ctx.lineTo(a.right, top);
+        ctx.moveTo(a.left, bot); ctx.lineTo(a.right, bot);
+        ctx.stroke();
+        if (b.label) { ctx.fillStyle = line; ctx.fillText(b.label, a.right - 4, top - 2); }
+      }
+      ctx.restore();
+    },
+  };
+
+  function makeChart(canvasId, series, yOpts = {}, bands = []) {
     const canvas = $(canvasId);
     if (!canvas || !window.Chart) return null;
     const ds = series.map((s) => ({
       label: s.label, data: [], borderWidth: 2, pointRadius: 0, pointHoverRadius: 4,
-      tension: 0.25, spanGaps: false, _colorVar: s.color,
+      tension: 0.25, spanGaps: false, _colorVar: s.color, borderDash: s.dash || [],
     }));
     const chart = new Chart(canvas, {
       type: "line",
       data: { datasets: ds },
-      plugins: [crosshair],
+      plugins: [limitBands, crosshair],
       options: {
         animation: false, responsive: true, maintainAspectRatio: false, parsing: false,
         interaction: { mode: "index", intersect: false },
@@ -238,8 +318,10 @@
           y: { ...yOpts },
         },
         plugins: {
-          legend: { display: series.length > 1, position: "top", align: "end",
-                    labels: { boxWidth: 14, boxHeight: 2, usePointStyle: false } },
+          legend: {
+            display: series.length > 1, position: "top", align: "end",
+            labels: { boxWidth: 14, boxHeight: 2, usePointStyle: false }
+          },
           tooltip: {
             callbacks: {
               title: (items) => (items.length ? hhmmss(items[0].parsed.x) : ""),
@@ -250,6 +332,7 @@
       },
     });
     chart._empty = canvas.parentElement.querySelector(".chart-empty");
+    chart._bands = bands;
     return chart;
   }
 
@@ -263,21 +346,27 @@
     }
     Chart.defaults.font.family = css("--font");
     Chart.defaults.font.size = 12;
+    const L = CFG.limits, HR = CFG.heartRate;
+    const fmtL = (v) => String(v);
     charts.temp = makeChart("chart-temp", [
       { label: "NTC", color: "--series-1" },
       { label: "SHT31", color: "--series-2" },
       { label: "DHT11", color: "--series-3" },
-    ], { suggestedMin: 30, suggestedMax: 38 });
+    ], { suggestedMin: 30, suggestedMax: 38 }, [
+      { ...L.skin, label: `skin ${fmtL(L.skin.min)}–${fmtL(L.skin.max)}` },
+      { ...L.temp, label: `air ${fmtL(L.temp.min)}–${fmtL(L.temp.max)}` },
+    ]);
     charts.hum = makeChart("chart-hum", [
       { label: "SHT31", color: "--series-2" },   // colour follows the sensor, the same on every chart
       { label: "DHT11", color: "--series-3" },
-    ], { suggestedMin: 30, suggestedMax: 90 });
+    ], { suggestedMin: 30, suggestedMax: 90 }, [{ ...L.hum, label: `limits ${L.hum.min}–${L.hum.max}` }]);
     charts.bpm = makeChart("chart-bpm", [{ label: "BPM", color: "--series-1" }],
-      { suggestedMin: 80, suggestedMax: 200, _decimals: 0 });
+      { suggestedMin: 80, suggestedMax: 200, _decimals: 0 },
+      [{ ...HR.normal, label: `normal ${HR.normal.min}–${HR.normal.max}` }]);
     charts.weight = makeChart("chart-weight", [
-      { label: "Total", color: "--series-1" },
-      { label: "Left", color: "--series-2" },
-      { label: "Right", color: "--series-3" },
+      { label: "Total", color: "--series-ink" },       // neutral: weight is not a temperature sensor
+      { label: "Left", color: "--series-ink-2" },
+      { label: "Right", color: "--series-ink-2", dash: [5, 4] },
     ], { _decimals: 0 });
     charts.cry = makeChart("chart-cry", [{ label: "Crying probability", color: "--series-1" }],
       { min: 0, max: 1, _decimals: 2 });
@@ -340,9 +429,9 @@
     const temp = shtT ?? dhtT, hum = shtH ?? dhtH;
     const airInfo = (primary, backup) => !hasSht && backup === null ? "No air sensor is reporting"
       : !hasSht ? "SHT31 not sent by the sensor node, showing the DHT11 backup"
-      : primary === null && backup === null ? "SHT31 and DHT11 are not responding"
-      : primary === null ? "SHT31 not responding, showing the DHT11 backup"
-      : "Primary air sensor";
+        : primary === null && backup === null ? "SHT31 and DHT11 are not responding"
+          : primary === null ? "SHT31 not responding, showing the DHT11 backup"
+            : "Primary air sensor";
 
     // --- Air temperature & humidity (SHT31, DHT11 backup) -------------
     setText("v-sht-temp", fmt(temp)); setText("v-sht-hum", fmt(hum, 0));
@@ -356,7 +445,7 @@
     setText("v-dht-temp", fmt(dhtT)); setText("v-dht-hum", fmt(dhtH, 0));
     setText("v-dht-info", !hasDht ? NOT_SENT
       : dhtT === null ? "DHT11 not responding"
-      : "Cross-check for the SHT31 (lower accuracy: ±2 °C, ±5 %RH)");
+        : "Cross-check for the SHT31 (lower accuracy: ±2 °C, ±5 %RH)");
     noData("tile-dht", dhtT === null);
 
     // --- Skin temperature (NTC) ---------------------------------------
@@ -373,8 +462,8 @@
     setRange("range-bpm", hasHeart && contact ? bpm : null);
     setText("v-contact", !hasHeart ? NOT_SENT
       : m.heart.sensor_ok === false ? "Sensor not detected"
-      : contact ? (bpm === null ? "Sensor attached, measuring" : "Sensor attached")
-      : "Sensor not attached to the baby");
+        : contact ? (bpm === null ? "Sensor attached, measuring" : "Sensor attached")
+          : "Sensor not attached to the baby");
     noData("tile-heart", !hasHeart || bpm === null);
     if (hasHeart) push(charts.bpm, 0, t, bpm);
     else chartNote("chart-bpm", "No heart rate data: the current sensor node firmware does not send it.");
@@ -403,13 +492,13 @@
 
     // --- Power / battery ---------------------------------------------
     const pw = m.power;
-    const socMin = CFG.limits.soc?.min ?? 30;
+    const socMin = CFG.limits.soc?.min ?? 20;
     const soc = pw ? (pw.soc_pct ?? null) : null;
     setText("v-soc", fmt(soc, 0));
-    setText("soc-limit", `warning below ${socMin}%`);
+    setText("soc-limit", `warning ≤ ${socMin}%`);
     document.querySelector("#range-soc .range-fill").style.width =
       `${soc === null ? 0 : Math.min(100, Math.max(0, soc))}%`;
-    $("range-soc").classList.toggle("low", soc !== null && soc < socMin);
+    $("range-soc").classList.toggle("low", soc !== null && soc <= socMin);
     setText("v-power-src", !pw ? "--" : pw.mains_ok === false ? "on battery" : "mains");
     setText("v-power-info", !pw ? NOT_SENT : pw.mains_ok === false
       ? "Mains power disconnected. Running on battery."
@@ -427,7 +516,7 @@
     if (muted !== null && muted !== state.espMuted) {
       if (state.espMuted !== null || muted)
         addEvent("Sensor node", muted ? "In-cabin buzzer muted with the button at the incubator"
-                                      : "In-cabin buzzer active again");
+          : "In-cabin buzzer active again");
       state.espMuted = muted;
     }
     // High heart-rate delay set in the firmware (DEMO_FAST_DELAY), so all three use the same number
@@ -454,7 +543,7 @@
       "Heart rate sensor is not attached to the baby");
     setAlarm("sht-fail", shtT === null, "warning",
       dhtT === null ? "SHT31: no data, and the DHT11 backup is not reporting either"
-                    : "SHT31: no data, showing the DHT11 backup reading");
+        : "SHT31: no data, showing the DHT11 backup reading");
     setAlarm("weight-fail", !!w && w.sensor_ok === false, "warning",
       "Weight sensor (HX711): not returning data");
     if (pw) {
@@ -462,8 +551,13 @@
         "Mains power: disconnected, system running on battery");
       // 5% hysteresis so the alarm does not flicker around the threshold
       const soc = pw.soc_pct ?? null;
-      const low = soc !== null && soc < (state.alarms.has("soc-low") ? socMin + 5 : socMin);
-      setAlarm("soc-low", low, "warning", `Battery: ${fmt(soc, 0)}%, below ${socMin}%`);
+      const wasLow = state.alarms.has("soc-low");
+      const low = soc !== null && soc <= (wasLow ? socMin + 5 : socMin);
+      $("tile-power")?.classList.toggle("is-warning", low);
+      setAlarm("soc-low", low, "warning", `Battery: ${fmt(soc, 0)}% (≤ ${socMin}%)`);
+      if (soc !== null && soc <= socMin) {
+        notifyBatteryLow(soc, socMin, !wasLow);
+      }
     }
   }
 
@@ -541,10 +635,8 @@
 
   function showReason(m) {
     const has = state.crying && m && m.reason && m.reason !== "none";
-    show("cry-reason", has);
-    if (!has) return;
-    setText("cry-reason-label", REASON_TEXT[m.reason] ?? m.reason);
-    setText("cry-reason-conf", m.reason_conf != null ? `(${Math.round(m.reason_conf * 100)}%)` : "");
+    setText("cry-reason-label", has ? (REASON_TEXT[m.reason] ?? m.reason) : "--");
+    setText("cry-reason-conf", has && m.reason_conf != null ? `(${Math.round(m.reason_conf * 100)}%)` : "");
   }
 
   function onCryResult(m) {
@@ -568,7 +660,7 @@
     state.crying = !!m.crying;
     $("tile-cry").classList.toggle("crying", state.crying);
     setText("cry-label", state.crying ? "Crying" : "Not crying");
-    setText("cry-since", state.crying && m.since ? `Crying since ${hhmmss(m.since * 1000)}` : "");
+    setText("cry-since", state.crying && m.since ? `Crying since ${hhmmss(m.since * 1000)}` : "No active crying");
     const reasonTxt = m.reason && m.reason !== "none"
       ? `, possibly ${(REASON_TEXT[m.reason] ?? m.reason).toLowerCase()}` : "";
     setAlarm("cry", state.crying, "critical",
@@ -653,12 +745,12 @@
       const s = payload.toString();
       try {
         switch (topic) {
-          case T.sensors:   onSensors(JSON.parse(s)); break;
+          case T.sensors: onSensors(JSON.parse(s)); break;
           case T.cryResult: onCryResult(JSON.parse(s)); break;
-          case T.cryState:  onCryState(JSON.parse(s)); break;
-          case T.esp32:     state.esp32 = s; break;
+          case T.cryState: onCryState(JSON.parse(s)); break;
+          case T.esp32: state.esp32 = s; break;
           case T.cryStatus: state.cryService = s; break;
-          case T.fsm:       onFsm(JSON.parse(s)); break;
+          case T.fsm: onFsm(JSON.parse(s)); break;
         }
       } catch (e) { console.warn("Invalid message on", topic, e); }
     });
@@ -700,8 +792,8 @@
       if (!r.ok) {
         const hint = r.status === 401 ? "wrong camera username or password"
           : (r.status === 502 || r.status === 504) ? "the camera service is not running"
-          : r.status === 404 && !body.error ? "the camera is not set up on this Pi (run setup_camera.sh)"
-          : body.error || `HTTP ${r.status}`;
+            : r.status === 404 && !body.error ? "the camera is not set up on this Pi (run setup_camera.sh)"
+              : body.error || `HTTP ${r.status}`;
         throw new Error(hint);
       }
       return body;
@@ -825,7 +917,7 @@
           tdA.append(
             btn("Play", "", `Play recording from ${r.mtime}`, () => {
               ui.player.hidden = false; ui.playerName.textContent = `${r.name} · ${r.mtime}`;
-              ui.video.src = url; ui.video.play().catch(() => {});
+              ui.video.src = url; ui.video.play().catch(() => { });
               ui.player.scrollIntoView({ behavior: "smooth", block: "nearest" });
             }),
             dl,

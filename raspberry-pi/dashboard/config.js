@@ -9,12 +9,12 @@ window.DASHBOARD_CONFIG = {
   defaultUsername: "dashboard",
 
   topics: {
-    sensors:    "incubator/sensors",
-    esp32:      "incubator/esp32/status",
-    cryResult:  "incubator/cry/result",
-    cryState:   "incubator/cry/state",
-    cryStatus:  "incubator/cry/status",
-    fsm:        "incubator/fsm/state",   // alarm decision from fsm.py (retained)
+    sensors: "incubator/sensors",
+    esp32: "incubator/esp32/status",
+    cryResult: "incubator/cry/result",
+    cryState: "incubator/cry/state",
+    cryStatus: "incubator/cry/status",
+    fsm: "incubator/fsm/state",   // alarm decision from fsm.py (retained)
   },
 
   historyMinutes: 10,        // time span shown on the trend charts
@@ -27,18 +27,18 @@ window.DASHBOARD_CONFIG = {
   // ADJUST to the clinical protocol / doctor's recommendation.
   limits: {
     temp: { min: 32.0, max: 34.0 },   // °C incubator air temperature (primary sensor: SHT31)
-    hum:  { min: 50,   max: 80 },     // %RH
+    hum: { min: 50, max: 80 },     // %RH
     // CODE BLUE (skin): outside 36.2–37.5 °C, no delay. One profile for all infants.
     //   36.2 °C = NHS West of Scotland, "Thermal Care of Neonates": preterm skin 36.2–37.2 °C
     //   37.5 °C = CMNRP "Newborn Thermoregulation" p.11: hyperthermia above 37.3 or 37.5 °C
     //             (NHS WoS: skin upper alarm limit at most 37.5 °C)
     skin: { min: 36.2, max: 37.5 },   // °C skin / axilla temperature (NTC)
-    soc:  { min: 30 },                // % battery, warning below this
+    soc: { min: 20 },                // % battery, warning below this
   },
 
   // Heart rate (pulse sensor). Sources: see the doc "Sumber Rujukan Batas Alarm".
   heartRate: {
-    normal:   { min: 100, max: 160 },   // ASU / CAHS: 120–160 normal, down to 100 asleep
+    normal: { min: 100, max: 160 },   // ASU / CAHS: 120–160 normal, down to 100 asleep
     cryingMax: 180,                     // ASU: "while crying ... as high as 180" -> no warning while crying
     codeBlue: { below: 100, above: 180 },
     // Seconds a value must stay abnormal before the alarm shows.

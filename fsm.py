@@ -122,8 +122,9 @@ def evaluate_fsm():
     # 6. Cek Listrik Utama & Baterai Surya
     if not state_ctx["mains_ok"]:
         active.append("MAINS_FAIL")
-    if state_ctx["soc"] < 30.0:
+    if state_ctx["soc"] <= 20.0:
         active.append("POWER_WARNING")
+        advisories.append(f"Battery low ({state_ctx['soc']:.0f}% <= 20%).")
 
     # 7. Cek Tangisan Bayi (Stage 1) + Alasan Tangisan (Stage 2 Advisory)
     if state_ctx["cry"]:
@@ -155,7 +156,7 @@ def evaluate_fsm():
         state_ctx["cry_since"] = None
 
     top_state = next((s for s in PRIORITY if s in active), "IDLE_NORMAL")
-    in_cabin_buzzer = top_state in ("CODE_BLUE",)
+    in_cabin_buzzer = top_state in ("CODE_BLUE", "POWER_WARNING") or state_ctx["soc"] <= 20.0
     in_cabin_led = "GREEN" if top_state == "IDLE_NORMAL" else (
         "RED" if top_state in ("CODE_BLUE", "THERMAL_HAZARD", "SENSOR_FAULT") else "YELLOW"
     )
