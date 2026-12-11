@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -74,6 +75,8 @@ class PiCamSource(Source):
         frame_us = int(1_000_000 / fps)
         cfg = self.cam.create_video_configuration(
             main={"size": (width, height), "format": "RGB888"},   # RGB888 = urutan B,G,R (cocok untuk OpenCV)
+            buffer_count=2,
+            queue=False,
             controls={"FrameDurationLimits": (frame_us, frame_us)})
         self.cam.configure(cfg)
         self.cam.start()
@@ -561,9 +564,15 @@ def make_handler(cam: Camera, rec: Recorder, max_viewers: int):
                     cam.viewers += 1
             if full:
                 return self._json({"error": f"maksimal {max_viewers} penonton"}, 503)
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            except OSError:
+                pass
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+            self.send_header("Pragma", "no-cache")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -677,11 +686,11 @@ def main():
     ap.add_argument("--backend", choices=["auto", "picamera2", "usb", "test"], default="auto")
     ap.add_argument("--device", default="auto",
                     help="kamera USB: auto (urut port, setelah CSI), nomor N (/dev/videoN), atau path")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--width", type=int, default=960) #Default 1280
+    ap.add_argument("--height", type=int, default=540) #Default 720
     ap.add_argument("--fps", type=int, default=15)
     ap.add_argument("--rotate", type=int, choices=[0, 90, 180, 270], default=0)
-    ap.add_argument("--quality", type=int, default=80, help="kualitas JPEG stream (1-100)")
+    ap.add_argument("--quality", type=int, default=68, help="kualitas JPEG stream (1-100)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8081)
     ap.add_argument("--record-dir", default="~/incubator-recordings")
