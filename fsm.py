@@ -3,7 +3,7 @@ import os, json, time, argparse, threading
 import paho.mqtt.client as mqtt
 
 # Topic MQTT (sama dengan proyek smart-incubator)
-TOPIC_SENSORS = "incubator/sensors"           # ESP32: ntc, sht31, dht11, heart
+TOPIC_SENSORS = "incubator/sensors"           # ESP32: mlx90614, sht31, dht11, heart
 TOPIC_ESP_STATUS = "incubator/esp32/status"   # ESP32: online / offline
 TOPIC_CRY_RESULT = "incubator/cry/result"     # audio: hasil tiap jendela (+ alasan tahap 2)
 TOPIC_CRY_STATE = "incubator/cry/state"       # audio: {"crying": true/false, ...}
@@ -51,7 +51,7 @@ state_ctx = {
     "setpoint_temp": 33.0,
     "delta_temp": 1.0,
     "t_air": 33.0, "rh": 60.0,
-    "t_skin": None, "hr": None, "weight_g": None,   # None = sensor tidak mengirim data
+    "t_skin": None, "mlx_ok": True, "hr": None, "weight_g": None,   # None = sensor tidak mengirim data
     "cry": False, "cry_since": None, "cry_reason": "none", "cry_reason_conf": 0.0,
     "mains_ok": True, "soc": 100.0,
     "code_blue": False,      # Code Blue manual (perintah dashboard lokal), belum dipakai
@@ -67,17 +67,20 @@ def evaluate_fsm():
     advisories = []
 
     # 1. Cek Koneksi Sensor / Node Offline (> 10 detik atau Last Will)
+    fresh = now - state_ctx["last_seen"]["env"] <= 10.0
     if (
         state_ctx["node_status"].get("esp") == "offline"
         or state_ctx["node_status"].get("audio") in ("offline", "no_mic")
-        or (now - state_ctx["last_seen"]["env"] > 10.0)
+        or not fresh
+        or (fresh and not state_ctx.get("mlx_ok", True))
     ):
         active.append("SENSOR_FAULT")
+        if fresh and not state_ctx.get("mlx_ok", True):
+            advisories.append("Body temperature sensor (MLX90614) not detected on I2C.")
 
-    # 2+3. Code Blue (suhu kulit / detak jantung) dan peringatan detak jantung tinggi
+    # 2+3. Code Blue (suhu tubuh/kulit / detak jantung) dan peringatan detak jantung tinggi
     #      Aturan sama dengan dashboard (config.js). Hanya dinilai jika data sensor masih segar,
     #      supaya nilai lama dari ESP32 yang terputus tidak memicu alarm.
-    fresh = now - state_ctx["last_seen"]["env"] <= 10.0
     t_skin = state_ctx["t_skin"] if fresh else None
     hr = state_ctx["hr"] if fresh else None
     code_blue_reasons = []
@@ -119,9 +122,10 @@ def evaluate_fsm():
     if state_ctx["rh"] >= 80.0 or state_ctx["rh"] <= 50.0:
         active.append("HUMIDITY_HAZARD")
 
-    # 6. Cek Listrik Utama & Baterai Surya
+    # 6. Cek Listrik Utama & Baterai Cadangan (Dual-Charging PLN + Panel Surya Mandiri)
     if not state_ctx["mains_ok"]:
         active.append("MAINS_FAIL")
+        advisories.append("Mains power lost; running on LiFePO4 + autonomous solar backup.")
     if state_ctx["soc"] <= 20.0:
         active.append("POWER_WARNING")
         advisories.append(f"Battery low ({state_ctx['soc']:.0f}% <= 20%).")
@@ -199,13 +203,17 @@ def on_message(client, userdata, msg):
     with ctx_lock:
         if topic == TOPIC_SENSORS:
             sht, dht = data.get("sht31") or {}, data.get("dht11") or {}
+            mlx = data.get("mlx90614") or {}
             ntc, heart = data.get("ntc") or {}, data.get("heart") or {}
             # Suhu & kelembapan udara: SHT31 sebagai sensor utama, DHT11 cadangan
             t_air = _num(sht.get("temp"))
             t_air = t_air if t_air is not None else _num(dht.get("temp"))
             rh = _num(sht.get("hum"))
             rh = rh if rh is not None else _num(dht.get("hum"))
-            t_skin = _num(ntc.get("temp"))                 # NTC = probe suhu kulit
+            t_skin = _num(mlx.get("temp"))                 # MLX90614 = sensor suhu tubuh non-kontak
+            if t_skin is None:
+                t_skin = _num(ntc.get("temp"))             # fallback kompatibilitas NTC lama
+            state_ctx["mlx_ok"] = (mlx.get("sensor_ok") is not False) if mlx else True
             hr = _num(heart.get("bpm")) if heart.get("contact") else None
             if t_air is not None: state_ctx["t_air"] = t_air
             if rh is not None: state_ctx["rh"] = rh

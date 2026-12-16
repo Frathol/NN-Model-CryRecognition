@@ -12,9 +12,9 @@ Antarmuka web pemantauan real-time untuk **Smart Neonatal Incubator** berbasis H
 
 ## Fitur Pemantauan
 1. **Suhu & Kelembapan Ruang (SHT31 & DHT11)**
-2. **Suhu Kulit Bayi (NTC Skin Probe)**
-3. **Detak Jantung (MAX30102 BPM & Status Kontak Jari/Kulit)**
-4. **Berat Badan Bayi (HX711 Load Cell dalam gram)**
+2. **Suhu Tubuh Bayi Non-Kontak (MLX90614 Infrared Sensor)**
+3. **Detak Jantung (Pulse Sensor 3-Pin BPM & Status Kontak Kulit)**
+4. **Berat Badan Bayi (2× HX711 Load Cell dalam gram)**
 5. **Klasifikasi Tangisan Bayi 2-Tahap (Cry Detection & Alasan Tangisan)**
-6. **Status Pemanas, Daya, & FSM Clinical State (`NORMAL`, `CRY_WATCH`, `PRE_ALARM`, `ALARM`, `THERMAL_CUTOFF`)**
-7. **Live Camera Stream Monitoring**
+6. **Status Daya Dual-Charging (PLN + Panel Surya ZK-4KX + LiFePO4) & FSM Clinical State (`CODE_BLUE`, `THERMAL_HAZARD`, `HUMIDITY_HAZARD`, `MAINS_FAIL`, `POWER_WARNING`, `IDLE_NORMAL`)**
+7. **Live Camera Stream Monitoring & Unduh Riwayat Event Log CSV**

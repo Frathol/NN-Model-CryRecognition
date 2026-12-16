@@ -5,6 +5,7 @@
 #  - cry-recognition  : systemd USER service (butuh PipeWire untuk mic USB/Bluetooth)
 #                       mic otomatis: USB (urut port) > Bluetooth (BT_MIC_MAC di cry.env)
 #  - fsm              : systemd USER service, mesin alarm (fsm.py di root repo)
+#  - event-log        : systemd USER service, riwayat alarm ke ~/incubator-logs/events.csv
 #  - incubator-camera : systemd service sistem
 #                       kamera otomatis: CSI (CAM0, CAM1) > USB (urut port)
 #  Belum ada mic/kamera -> service tetap jalan, menulis "Tidak ada ... tersambung" di log,
@@ -32,6 +33,7 @@ CONF_DIR="$HOME/.config/smart-incubator"
 USER_UNIT="$HOME/.config/systemd/user/cry-recognition.service"
 FSM_UNIT="$HOME/.config/systemd/user/fsm.service"
 FSM_PY="$(cd "$PI_DIR/.." && pwd)/fsm.py"
+LOG_UNIT="$HOME/.config/systemd/user/event-log.service"
 CAM_UNIT=/etc/systemd/system/incubator-camera.service
 
 step() { echo -e "\n\033[1;36m==> $*\033[0m"; }
@@ -41,6 +43,7 @@ if [[ "${1:-}" == "--off" ]]; then
   step "Mematikan autostart"
   systemctl --user disable --now cry-recognition 2>/dev/null || true
   systemctl --user disable --now fsm 2>/dev/null || true
+  systemctl --user disable --now event-log 2>/dev/null || true
   sudo systemctl disable --now incubator-camera 2>/dev/null || true
   echo "Selesai. Jalankan lagi tanpa --off untuk menyalakan."
   exit 0
@@ -123,6 +126,14 @@ systemctl --user enable fsm
 systemctl --user restart fsm
 
 # ---------------------------------------------------------------------
+step "Riwayat kejadian (event-log, user service)"
+sed -e "s|__PY__|$CRY_DIR/.venv/bin/python|g" -e "s|__LOGGER_PY__|$PI_DIR/event-log/event_logger.py|g" \
+  "$PI_DIR/systemd/event-log.service" > "$LOG_UNIT"
+systemctl --user daemon-reload
+systemctl --user enable event-log
+systemctl --user restart event-log
+
+# ---------------------------------------------------------------------
 step "Kamera (incubator-camera, system service)"
 mkdir -p "$REC_DIR"
 sed -e "s|__USER__|$USER|g" -e "s|__CAM_DIR__|$CAM_DIR|g" -e "s|__REC_DIR__|$REC_DIR|g" \
@@ -140,6 +151,8 @@ echo "--- cry-recognition: $(systemctl --user is-active cry-recognition)"
 journalctl --user -u cry-recognition -n 6 --no-pager -o cat || true
 echo "--- fsm: $(systemctl --user is-active fsm)"
 journalctl --user -u fsm -n 4 --no-pager -o cat || true
+echo "--- event-log: $(systemctl --user is-active event-log)"
+journalctl --user -u event-log -n 3 --no-pager -o cat || true
 echo "--- incubator-camera: $(systemctl is-active incubator-camera)"
 sudo journalctl -u incubator-camera -n 4 --no-pager -o cat || true
 
@@ -148,6 +161,7 @@ cat <<EOF
 Selesai. Deteksi tangisan, FSM, dan kamera sekarang menyala otomatis setiap Pi dihidupkan.
   Log mic/AI : journalctl --user -u cry-recognition -f
   Log FSM    : journalctl --user -u fsm -f
+  Riwayat    : ~/incubator-logs/events.csv  (unduh: tombol Download CSV di Event log)
   Log kamera : journalctl -u incubator-camera -f
   Restart    : systemctl --user restart cry-recognition   |  sudo systemctl restart incubator-camera
   Matikan    : ./scripts/setup_autostart.sh --off

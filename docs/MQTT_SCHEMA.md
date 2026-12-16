@@ -23,30 +23,41 @@ Dokumen ini merangkum seluruh topik MQTT yang digunakan dalam ekosistem **Smart 
 ### A. `incubator/sensors`
 ```json
 {
-  "ntc": { "temp": 36.65 },
+  "mlx90614": { "temp": 36.65, "ambient": 33.40, "sensor_ok": true },
   "sht31": { "temp": 34.20, "hum": 62.5 },
   "dht11": { "temp": 34.00, "hum": 61.0 },
   "heart": {
     "bpm": 138.5,
     "contact": true,
-    "ir": 84210,
+    "ir": 2048,
     "sensor_ok": true
   },
   "weight": {
-    "g": 2850.0,
-    "raw": 412950,
-    "calibrated": true,
+    "total_g": 2850.0,
+    "left_g": 2842.0,
+    "right_g": 2858.0,
     "sensor_ok": true
   },
   "power": {
-    "heater_on": true,
-    "heater_pct": 45,
-    "fan_on": true,
-    "mode": "AUTO_PID"
+    "soc_pct": 92,
+    "mains_ok": true,
+    "mains_mv": 2980,
+    "backup_source": "SOLAR_LIFEPO4_AUTONOMOUS",
+    "status": "PLN+SOLAR:OK"
   },
   "alarm": {
-    "heater_cutoff": false
+    "fsm_state": "NORMAL",
+    "clinical_code": "IDLE_NORMAL",
+    "buzzer_mode": "AUTO_STAGE_DEPENDENT",
+    "buzzer_muted": false,
+    "heater_cutoff": false,
+    "led_green": true,
+    "led_yellow": false,
+    "led_red": false,
+    "hr_high_delay_s": 30,
+    "baby_crying": false
   },
+  "fsm_state": "NORMAL",
   "uptime_s": 3620,
   "rssi": -58
 }

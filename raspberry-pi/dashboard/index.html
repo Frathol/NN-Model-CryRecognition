@@ -58,7 +58,7 @@
           <!-- Order follows clinical weight: the two Code Blue inputs first, then the air the incubator controls,
                then crying; supporting readings stay visible but compact. -->
           <article class="vital" id="tile-ntc">
-            <h3>Skin temperature <span class="src">NTC · Code Blue</span></h3>
+            <h3>Body temperature <span class="src" id="src-skin">MLX90614 · Code Blue</span></h3>
             <p class="reading"><span class="num" id="v-ntc-temp">--</span><span class="unit">°C</span><span class="flag"
                 id="flag-skin" hidden></span></p>
             <div class="range" id="range-skin">
@@ -69,7 +69,7 @@
               <div class="range-scale"><span class="lo"></span><span class="mid">safe range</span><span
                   class="hi"></span></div>
             </div>
-            <p class="meta muted" id="v-ntc-info">Skin / mattress probe</p>
+            <p class="meta muted" id="v-ntc-info">Non-contact IR sensor</p>
           </article>
 
           <article class="vital" id="tile-heart">
@@ -88,7 +88,7 @@
           </article>
 
           <article class="vital" id="tile-temp">
-            <h3>Incubator Temperature <span class="src" id="src-temp">SHT31</span></h3>
+            <h3>Incubator temperature <span class="src" id="src-temp">SHT31</span></h3>
             <p class="reading"><span class="num" id="v-sht-temp">--</span><span class="unit">°C</span><span class="flag"
                 id="flag-temp" hidden></span></p>
             <div class="range" id="range-temp">
@@ -130,9 +130,9 @@
                     dB</span></p>
               </div>
               <div class="cry-reason" id="cry-reason">
-                <p>Possible cause: <strong id="cry-reason-label">--</strong> <span id="cry-reason-conf"></span></p>
+                <p id="cry-cause" hidden>Possible cause: <strong id="cry-reason-label">--</strong> <span id="cry-reason-conf"></span></p>
                 <p class="meta muted" id="cry-since">No active crying</p>
-                <p class="meta muted">Estimate from the second-stage model, not a diagnosis.</p>
+                <p class="meta muted" id="cry-note" hidden>Estimate from the second-stage model, not a diagnosis.</p>
               </div>
             </div>
           </article>
@@ -146,14 +146,14 @@
 
             <article class="vital compact" id="tile-power">
               <h3>Power <span class="src" id="v-power-src">--</span></h3>
-              <p class="reading"><span class="num" id="v-soc">--</span><span class="unit">% battery</span></p>
+              <p class="reading"><span class="num" id="v-soc">--</span><span class="unit">% LiFePO4</span></p>
               <div class="range battery" id="range-soc">
                 <div class="range-track">
                   <div class="range-fill"></div>
                 </div>
                 <div class="range-scale"><span>0%</span><span id="soc-limit"></span><span>100%</span></div>
               </div>
-              <p class="meta" id="v-power-info">Mains: --</p>
+              <p class="meta" id="v-power-info">Mains &amp; solar backup: --</p>
             </article>
 
             <article class="vital compact" id="tile-dht">
@@ -176,10 +176,19 @@
             <figcaption>Temperature (°C)</figcaption>
             <div class="chart-wrap">
               <canvas id="chart-temp" role="img"
-                aria-label="Temperature over time from the NTC, SHT31 and DHT11 sensors"></canvas>
+                aria-label="Temperature over time from the MLX90614, SHT31 and DHT11 sensors"></canvas>
               <p class="chart-empty">Waiting for the first reading from the sensor node.</p>
             </div>
           </figure>
+
+          <figure class="panel" id="card-bpm">
+            <figcaption>Heart rate (BPM)</figcaption>
+            <div class="chart-wrap">
+              <canvas id="chart-bpm" role="img" aria-label="Heart rate over time"></canvas>
+              <p class="chart-empty">Waiting for a heart rate reading. The sensor must touch the baby's skin.</p>
+            </div>
+          </figure>
+
           <figure class="panel">
             <figcaption>Humidity (%RH)</figcaption>
             <div class="chart-wrap">
@@ -188,6 +197,7 @@
               <p class="chart-empty">Waiting for the first reading from the sensor node.</p>
             </div>
           </figure>
+
           <figure class="panel">
             <figcaption>Crying probability</figcaption>
             <div class="chart-wrap">
@@ -195,19 +205,13 @@
               <p class="chart-empty">Waiting for the cry detector. Audio below the silence level is shown as 0.</p>
             </div>
           </figure>
+
           <figure class="panel" id="card-weight">
             <figcaption>Weight (g)</figcaption>
             <div class="chart-wrap">
               <canvas id="chart-weight" role="img"
                 aria-label="Weight over time: total, left and right load cell"></canvas>
               <p class="chart-empty">Waiting for the first weight reading.</p>
-            </div>
-          </figure>
-          <figure class="panel" id="card-bpm">
-            <figcaption>Heart rate (BPM)</figcaption>
-            <div class="chart-wrap">
-              <canvas id="chart-bpm" role="img" aria-label="Heart rate over time"></canvas>
-              <p class="chart-empty">Waiting for a heart rate reading. The sensor must touch the baby's skin.</p>
             </div>
           </figure>
         </div>
@@ -256,8 +260,12 @@
       <section class="panel" aria-labelledby="log-title">
         <div class="section-head">
           <h2 id="log-title">Event log</h2>
-          <p>Last 50 events since this page was opened</p>
+          <div class="section-tools">
+            <p>Last 50 events since this page was opened</p>
+            <button type="button" class="btn small" id="events-download">Download CSV</button>
+          </div>
         </div>
+        <p class="dl-status" id="events-dl-status" role="status" hidden></p>
         <div class="table-scroll">
           <table>
             <thead>

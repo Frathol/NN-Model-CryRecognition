@@ -47,7 +47,10 @@
   }
 
   const KIND_CLASS = { Alarm: "critical", Warning: "warning", Normal: "normal" };
+  const sessionEvents = [];   // every event since this page was opened (for the CSV fallback)
   function addEvent(kind, detail) {
+    sessionEvents.push({ t: Date.now(), kind, detail });
+    if (sessionEvents.length > 2000) sessionEvents.shift();
     const tr = document.createElement("tr");
     const cells = [[hhmmss(Date.now()), "when"], [kind, "kind " + (KIND_CLASS[kind] || "")], [detail, ""]];
     for (const [t, cls] of cells) {
@@ -58,6 +61,69 @@
     while (tb.children.length > 50) tb.removeChild(tb.lastChild);
     show("events-empty", false);
   }
+
+  // ------------------------------------------------------------------
+  //  Event log download (CSV)
+  //  The full history is kept on the Pi by event-log/event_logger.py and served by nginx
+  //  at logs/events.csv. If that cannot be reached, the events this page recorded are
+  //  downloaded instead, and the status line says so.
+  // ------------------------------------------------------------------
+  const LOG_URL = "logs/events.csv";
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const csvCell = (v) => {
+    let s = String(v ?? "");
+    if (/^[=+\-@]/.test(s)) s = "'" + s;   // keep spreadsheet apps from running it as a formula
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  function saveFile(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+  function sessionCsv() {
+    const rows = [["date", "time", "level", "source", "event", "details"]];
+    for (const e of sessionEvents) {
+      const isLevel = e.kind in KIND_CLASS;
+      rows.push([ymd(new Date(e.t)), hhmmss(e.t), isLevel ? e.kind : "Info", isLevel ? "Dashboard" : e.kind, e.detail, ""]);
+    }
+    return "\ufeff" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
+  }
+  async function downloadEvents() {
+    const btn = $("events-download");
+    const d = new Date();
+    const stamp = `${ymd(d)}_${pad2(d.getHours())}${pad2(d.getMinutes())}`;
+    btn.disabled = true;
+    setText("events-dl-status", "Preparing the download…");
+    show("events-dl-status", true);
+    let why;
+    try {
+      const r = await fetch(LOG_URL, { cache: "no-store" });
+      if (r.ok && (r.headers.get("content-type") || "").includes("text/csv")) {
+        saveFile(await r.blob(), `incubator-events_${stamp}.csv`);
+        setText("events-dl-status", "Downloaded the full history saved on the Raspberry Pi.");
+        return;
+      }
+      why = r.status === 401 ? "the password for the log was not entered"
+        : r.status === 404 || r.ok ? "the event logger is not installed on the Raspberry Pi"
+          : r.status >= 502 ? "the event logger on the Raspberry Pi is not running"
+            : `the Raspberry Pi answered ${r.status}`;
+    } catch {
+      why = "the Raspberry Pi could not be reached";
+    } finally {
+      btn.disabled = false;
+    }
+    if (!sessionEvents.length) {
+      setText("events-dl-status", `Full history not available: ${why}. This page has no events yet, so nothing was downloaded.`);
+      return;
+    }
+    saveFile(new Blob([sessionCsv()], { type: "text/csv;charset=utf-8" }), `incubator-events_this-page_${stamp}.csv`);
+    const n = sessionEvents.length;
+    setText("events-dl-status", `Full history not available: ${why}. Downloaded the ${n} event${n === 1 ? "" : "s"} recorded since this page was opened instead.`);
+  }
+  $("events-download").addEventListener("click", downloadEvents);
 
   // log=false: the alarm is shown, but not written to the event log (logged elsewhere)
   function setAlarm(key, active, level, text, log = true) {
@@ -164,7 +230,7 @@
 
   // The one answer this screen gives: is the incubator all right?
   function renderOverall(list = [...state.alarms.values()]) {
-    // CODE BLUE (computed here from NTC skin temperature and heart rate) outranks every other state
+    // CODE BLUE (computed here from MLX90614 body temperature and heart rate) outranks every other state
     if (state.codeBlue.length) {
       $("overview").dataset.level = "critical";
       setText("overall-text", "Code Blue");
@@ -284,7 +350,7 @@
       const fill = css("--accent-soft"), line = css("--accent");
       ctx.save();
       ctx.beginPath(); ctx.rect(a.left, a.top, a.right - a.left, a.bottom - a.top); ctx.clip();
-      ctx.font = `12px ${css("--font")}`; ctx.textAlign = "right"; ctx.textBaseline = "bottom";
+      ctx.font = `12px ${css("--font")}`; ctx.textAlign = "left"; ctx.textBaseline = "top";
       for (const b of bands) {
         const top = y.getPixelForValue(b.max), bot = y.getPixelForValue(b.min);
         ctx.fillStyle = fill; ctx.fillRect(a.left, top, a.right - a.left, bot - top);
@@ -293,7 +359,12 @@
         ctx.moveTo(a.left, top); ctx.lineTo(a.right, top);
         ctx.moveTo(a.left, bot); ctx.lineTo(a.right, bot);
         ctx.stroke();
-        if (b.label) { ctx.fillStyle = line; ctx.fillText(b.label, a.right - 4, top - 2); }
+        if (b.label) {
+          const ty = Math.max(top, a.top) + 3, tx = a.left + 6, w = ctx.measureText(b.label).width;
+          ctx.fillStyle = css("--surface-1"); ctx.globalAlpha = 0.85;
+          ctx.fillRect(tx - 3, ty - 1, w + 6, 16); ctx.globalAlpha = 1;
+          ctx.fillStyle = line; ctx.fillText(b.label, tx, ty);
+        }
       }
       ctx.restore();
     },
@@ -349,11 +420,11 @@
     const L = CFG.limits, HR = CFG.heartRate;
     const fmtL = (v) => String(v);
     charts.temp = makeChart("chart-temp", [
-      { label: "NTC", color: "--series-1" },
+      { label: "MLX90614", color: "--series-1" },
       { label: "SHT31", color: "--series-2" },
       { label: "DHT11", color: "--series-3" },
     ], { suggestedMin: 30, suggestedMax: 38 }, [
-      { ...L.skin, label: `skin ${fmtL(L.skin.min)}–${fmtL(L.skin.max)}` },
+      { ...L.skin, label: `body ${fmtL(L.skin.min)}–${fmtL(L.skin.max)}` },
       { ...L.temp, label: `air ${fmtL(L.temp.min)}–${fmtL(L.temp.max)}` },
     ]);
     charts.hum = makeChart("chart-hum", [
@@ -419,8 +490,11 @@
     const t = Date.now();
     state.lastSensorAt = t;
     setText("last-update", `Updated ${hhmmss(t)}`);
-    const hasSht = "sht31" in m, hasDht = "dht11" in m, hasNtc = "ntc" in m, hasHeart = "heart" in m;
-    const ntc = m.ntc?.temp ?? null;
+    const hasSht = "sht31" in m, hasDht = "dht11" in m, hasHeart = "heart" in m;
+    const hasMlx = "mlx90614" in m, hasLegacyNtc = !hasMlx && "ntc" in m, hasSkin = hasMlx || hasLegacyNtc;
+    const mlxOk = !hasMlx || m.mlx90614?.sensor_ok !== false;
+    const skin = hasMlx ? (mlxOk ? (m.mlx90614?.temp ?? null) : null) : (m.ntc?.temp ?? null);
+    const mlxAmb = hasMlx ? (m.mlx90614?.ambient ?? null) : null;
     const shtT = m.sht31?.temp ?? null, shtH = m.sht31?.hum ?? null;
     const dhtT = m.dht11?.temp ?? null, dhtH = m.dht11?.hum ?? null;
     const bpm = m.heart?.bpm ?? null, contact = !!m.heart?.contact;
@@ -448,13 +522,19 @@
         : "Cross-check for the SHT31 (lower accuracy: ±2 °C, ±5 %RH)");
     noData("tile-dht", dhtT === null);
 
-    // --- Skin temperature (NTC) ---------------------------------------
-    setText("v-ntc-temp", fmt(ntc));
-    setRange("range-skin", ntc);
-    setText("v-ntc-info", !hasNtc ? NOT_SENT : ntc === null ? "Probe not responding" : "Skin / mattress probe");
-    noData("tile-ntc", ntc === null);
+    // --- Body temperature (MLX90614 non-contact IR, fallback NTC) -----
+    setText("src-skin", hasLegacyNtc ? "NTC · Code Blue" : "MLX90614 · Code Blue");
+    setText("v-ntc-temp", fmt(skin));
+    setRange("range-skin", skin);
+    setText("v-ntc-info", !hasSkin ? NOT_SENT
+      : !mlxOk ? "Sensor not detected (I2C 0x5A)"
+        : skin === null ? "Sensor not responding"
+          : hasLegacyNtc ? "Skin / mattress probe (legacy NTC)"
+            : mlxAmb !== null ? `Non-contact IR · ambient ${fmt(mlxAmb)} °C`
+              : "Non-contact IR body sensor");
+    noData("tile-ntc", skin === null);
 
-    push(charts.temp, 0, t, ntc); push(charts.temp, 1, t, shtT); push(charts.temp, 2, t, dhtT);
+    push(charts.temp, 0, t, skin); push(charts.temp, 1, t, shtT); push(charts.temp, 2, t, dhtT);
     push(charts.hum, 0, t, shtH); push(charts.hum, 1, t, dhtH);
 
     // --- Heart rate ---------------------------------------------------
@@ -499,10 +579,10 @@
     document.querySelector("#range-soc .range-fill").style.width =
       `${soc === null ? 0 : Math.min(100, Math.max(0, soc))}%`;
     $("range-soc").classList.toggle("low", soc !== null && soc <= socMin);
-    setText("v-power-src", !pw ? "--" : pw.mains_ok === false ? "on battery" : "mains");
+    setText("v-power-src", !pw ? "--" : pw.mains_ok === false ? "Solar + LiFePO4" : "PLN + Solar");
     setText("v-power-info", !pw ? NOT_SENT : pw.mains_ok === false
-      ? "Mains power disconnected. Running on battery."
-      : "Mains power connected.");
+      ? "Mains lost · LiFePO4 + autonomous solar backup."
+      : "Mains connected · Dual-charge (PLN + solar).");
     noData("tile-power", soc === null);
 
     // --- Local status computed by the ESP32 itself (shown on its OLED) -
@@ -530,17 +610,19 @@
     // --- Alarms ------------------------------------------------------
     checkRange("temp", "Temperature", temp, CFG.limits.temp, "°C", "tile-temp", "flag-temp");
     checkRange("hum", "Humidity", hum, CFG.limits.hum, "%RH", "tile-hum", "flag-hum", 0);
-    // --- CODE BLUE: skin temperature, outside the safe range -> immediately -------
+    // --- CODE BLUE: body temperature, outside the safe range -> immediately -----
     const sk = CFG.limits.skin;
     state.codeBlue = [];
-    if (ntc !== null && (ntc < sk.min || ntc > sk.max))
-      state.codeBlue.push(`Skin temperature ${fmt(ntc)} °C is ${ntc < sk.min ? "below" : "above"} the safe range ${sk.min}–${sk.max} °C`);
-    checkRange("skin", "Code Blue, skin temperature", ntc, sk, "°C", "tile-ntc", "flag-skin");
+    if (skin !== null && (skin < sk.min || skin > sk.max))
+      state.codeBlue.push(`Body temperature ${fmt(skin)} °C is ${skin < sk.min ? "below" : "above"} the safe range ${sk.min}–${sk.max} °C`);
+    checkRange("skin", "Code Blue, body temperature", skin, sk, "°C", "tile-ntc", "flag-skin");
 
     // --- Heart rate: Code Blue / warning only after the value stays abnormal -----
     evaluateHeartRate(hasHeart && contact ? bpm : null, t);
     setAlarm("hr-contact", hasHeart && m.heart.sensor_ok !== false && !contact, "warning",
       "Heart rate sensor is not attached to the baby");
+    setAlarm("mlx-fail", hasMlx && !mlxOk, "warning",
+      "Body temperature sensor (MLX90614): not detected on I2C");
     setAlarm("sht-fail", shtT === null, "warning",
       dhtT === null ? "SHT31: no data, and the DHT11 backup is not reporting either"
         : "SHT31: no data, showing the DHT11 backup reading");
@@ -548,7 +630,7 @@
       "Weight sensor (HX711): not returning data");
     if (pw) {
       setAlarm("mains", pw.mains_ok === false, "warning",
-        "Mains power: disconnected, system running on battery");
+        "Mains power: disconnected, running on LiFePO4 + autonomous solar backup");
       // 5% hysteresis so the alarm does not flicker around the threshold
       const soc = pw.soc_pct ?? null;
       const wasLow = state.alarms.has("soc-low");
@@ -661,6 +743,7 @@
     $("tile-cry").classList.toggle("crying", state.crying);
     setText("cry-label", state.crying ? "Crying" : "Not crying");
     setText("cry-since", state.crying && m.since ? `Crying since ${hhmmss(m.since * 1000)}` : "No active crying");
+    show("cry-cause", state.crying); show("cry-note", state.crying);
     const reasonTxt = m.reason && m.reason !== "none"
       ? `, possibly ${(REASON_TEXT[m.reason] ?? m.reason).toLowerCase()}` : "";
     setAlarm("cry", state.crying, "critical",

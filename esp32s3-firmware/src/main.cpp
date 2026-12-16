@@ -2,7 +2,7 @@
 //   SMART INCUBATOR NEOSENTINEL - ESP32-S3 FULL INTEGRATED SENSOR & ALARM NODE
 //   (AMBANG BATAS DISAMAKAN 100% DENGAN DASHBOARD & FSM.PY REKAN TIM)
 //
-//   1. Suhu Tubuh Bayi (NTC GPIO 3):
+//   1. Suhu Tubuh Bayi Non-Kontak (MLX90614 I2C 0x5A):
 //      - Aman: 36.2 - 37.5 C (NHS West of Scotland & CMNRP)
 //      - < 36.2 C atau > 37.5 C -> Langsung CODE BLUE tanpa tunda (Wajib Klik
 //      Button GPIO 5)
@@ -30,6 +30,7 @@
 
 #include "HX711.h"
 #include <Adafruit_GFX.h>
+#include <Adafruit_MLX90614.h>
 #include <Adafruit_NeoPixel.h>
 #include <Adafruit_SHT31.h>
 #include <Adafruit_SSD1306.h>
@@ -40,81 +41,182 @@
 #include <WiFi.h>
 #include <Wire.h>
 
+#if __has_include("config.h")
+#include "config.h"
+#endif
+
 // -------------------------------------------------------------------------
 // 1. KONFIGURASI JARINGAN, MQTT & TUNDA WAKTU (DEMO VS PAPER)
+//    Nilai bawaan di bawah hanya fallback jika include/config.h tidak ada.
 // -------------------------------------------------------------------------
+#ifndef WIFI_SSID
 #define WIFI_SSID "Nama jaringan"
+#endif
+#ifndef WIFI_PASSWORD
 #define WIFI_PASSWORD "Frathol23091"
+#endif
 
+#ifndef MQTT_HOST
 #define MQTT_HOST "10.223.183.158" // IP Statis Raspberry Pi 5
+#endif
+#ifndef MQTT_PORT
 #define MQTT_PORT 1883
+#endif
+#ifndef MQTT_USER
 #define MQTT_USER "esp32"
+#endif
+#ifndef MQTT_PASS
 #define MQTT_PASS "12345678"
+#endif
+#ifndef MQTT_CLIENT_ID
 #define MQTT_CLIENT_ID "incubator-esp32s3"
+#endif
 
-#define TOPIC_SENSORS "incubator/sensors"     // Publish JSON periodik
+#ifndef TOPIC_SENSORS
+#define TOPIC_SENSORS "incubator/sensors" // Publish JSON periodik
+#endif
+#ifndef TOPIC_STATUS
 #define TOPIC_STATUS "incubator/esp32/status" // LWT online/offline
+#endif
+#ifndef TOPIC_CRY_STATE
 #define TOPIC_CRY_STATE                                                        \
   "incubator/cry/state" // Subscribe: {"crying": true/false, ...} dari
                         // cry_service
+#endif
+#ifndef TOPIC_CRY_STATUS
 #define TOPIC_CRY_STATUS                                                       \
   "incubator/cry/status" // Subscribe: online / no_mic / offline
+#endif
 
-#define SENSOR_READ_MS 1000      // Update layar OLED & FSM tiap 1 detik
+#ifndef SENSOR_READ_MS
+#define SENSOR_READ_MS 1000 // Update layar OLED & FSM tiap 1 detik
+#endif
+#ifndef PUBLISH_INTERVAL_MS
 #define PUBLISH_INTERVAL_MS 5000 // Publish JSON ke MQTT tiap 5 detik
-#define USE_DUMMY_SOC false      // false = baca Potensio 3.3V di GPIO 1
+#endif
+#ifndef USE_DUMMY_SOC
+#define USE_DUMMY_SOC false // false = baca Potensio 3.3V di GPIO 1
+#endif
 
 // Ubah DEMO_FAST_DELAY ke true (30 detik) saat demo, dan kembalikan ke false
 // (180 detik) untuk paper!
+#ifndef DEMO_FAST_DELAY
 #define DEMO_FAST_DELAY true
+#endif
+#ifndef HR_LOW_DELAY_MS
 #define HR_LOW_DELAY_MS 10000UL // 10 detik untuk BPM < 100 (ASU/CAHS)
+#endif
+#ifndef HR_HIGH_DELAY_MS
 #define HR_HIGH_DELAY_MS                                                       \
   (DEMO_FAST_DELAY ? 30000UL : 180000UL) // 30s Demo / 180s Paper (Erasmus MC)
+#endif
 
 // Ambang Batas Klinis Sesuai Kesepakatan Tim
-#define NTC_SAFE_MIN 36.2f
-#define NTC_SAFE_MAX 37.5f
+#ifndef SKIN_SAFE_MIN
+#define SKIN_SAFE_MIN 36.2f
+#endif
+#ifndef SKIN_SAFE_MAX
+#define SKIN_SAFE_MAX 37.5f
+#endif
+#ifndef CABIN_SAFE_MIN
 #define CABIN_SAFE_MIN 32.0f
+#endif
+#ifndef CABIN_SAFE_MAX
 #define CABIN_SAFE_MAX 34.0f
+#endif
 
 // -------------------------------------------------------------------------
 // 2. PEMETAAN PIN HARDWARE ESP32-S3
 // -------------------------------------------------------------------------
+#ifndef I2C0_SDA
 #define I2C0_SDA 8
+#endif
+#ifndef I2C0_SCL
 #define I2C0_SCL 9
+#endif
+#ifndef I2C1_SDA
 #define I2C1_SDA 10
+#endif
+#ifndef I2C1_SCL
 #define I2C1_SCL 11
+#endif
 
-#define NTC_PIN 3
-#define NTC_SAMPLES 16
-#define NTC_VCC_MV 3300.0f
-#define NTC_R_SERIES 10000.0f
-#define NTC_R_NOMINAL 10000.0f
-#define NTC_T_NOMINAL 25.0f
-#define NTC_BETA 3950.0f
+// MLX90614 (I2C/SMBus 0x5A): -1 = auto-detect Bus 1 lalu Bus 0
+#ifndef MLX_I2C_ADDR
+#define MLX_I2C_ADDR 0x5A
+#endif
+#ifndef MLX_PREFERRED_BUS
+#define MLX_PREFERRED_BUS -1
+#endif
+#ifndef MLX_TEMP_OFFSET_C
+#define MLX_TEMP_OFFSET_C 0.0f
+#endif
 
 // Sensor Detak Jantung Bentuk "Love" 3-Pin (S -> GPIO 7, + -> 3.3V, - -> GND)
+#ifndef PULSE_SENSOR_PIN
 #define PULSE_SENSOR_PIN 7
+#endif
+#ifndef HR_AVG_SIZE
 #define HR_AVG_SIZE 5
+#endif
 
+#ifndef DHT_PIN
 #define DHT_PIN 4
+#endif
+#ifndef DHT_TYPE
 #define DHT_TYPE DHT11
+#endif
+#ifndef BUTTON_MUTE_PIN
 #define BUTTON_MUTE_PIN 5
+#endif
+#ifndef BUZZER_PIN
 #define BUZZER_PIN 6
+#endif
 
+#ifndef LED_GREEN_PIN
 #define LED_GREEN_PIN 12
+#endif
+#ifndef LED_YELLOW_PIN
 #define LED_YELLOW_PIN 13
+#endif
+#ifndef LED_RED_PIN
 #define LED_RED_PIN 14
+#endif
 
+#ifndef LC1_DT
 #define LC1_DT 16
+#endif
+#ifndef LC1_SCK
 #define LC1_SCK 17
+#endif
+#ifndef LC2_DT
 #define LC2_DT 18
+#endif
+#ifndef LC2_SCK
 #define LC2_SCK 21
+#endif
 
+#ifndef POT_SOC_PIN
 #define POT_SOC_PIN 1
+#endif
+#ifndef MAINS_DETECT_PIN
 #define MAINS_DETECT_PIN 2
+#endif
+#ifndef MAINS_USE_ADC_DIVIDER
+#define MAINS_USE_ADC_DIVIDER true
+#endif
+#ifndef MAINS_OK_MIN_MV
+#define MAINS_OK_MIN_MV 2000
+#endif
+#ifndef MAINS_FAIL_MAX_MV
+#define MAINS_FAIL_MAX_MV 1500
+#endif
+#ifndef NEOPIXEL_PIN
 #define NEOPIXEL_PIN 48
+#endif
+#ifndef NUM_PIXELS
 #define NUM_PIXELS 1
+#endif
 
 // -------------------------------------------------------------------------
 // 3. INISIALISASI OBJEK & STATE
@@ -125,6 +227,7 @@ PubSubClient mqtt(wifiClient);
 TwoWire I2C_Bus0 = TwoWire(0);
 TwoWire I2C_Bus1 = TwoWire(1);
 
+Adafruit_MLX90614 mlx = Adafruit_MLX90614();
 Adafruit_SHT31 sht31(&I2C_Bus0);
 Adafruit_SSD1306 oled1(128, 64, &I2C_Bus0, -1);
 Adafruit_SSD1306 oled2(128, 64, &I2C_Bus1, -1);
@@ -134,6 +237,8 @@ HX711 scale1;
 HX711 scale2;
 Adafruit_NeoPixel rgbLed(NUM_PIXELS, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
 
+bool mlxOk = false;
+int8_t mlxBusActive = -1;
 bool shtOk = false;
 bool oled1Ok = false;
 bool oled2Ok = false;
@@ -151,7 +256,8 @@ struct HeartData {
 } hrShared;
 
 struct IncubatorState {
-  float ntcTemp = NAN;
+  float skinTemp = NAN;
+  float mlxAmbient = NAN;
   float shtTemp = NAN;
   float shtHum = NAN;
   float dhtTemp = NAN;
@@ -164,6 +270,7 @@ struct IncubatorState {
   float weightTotal = 0.0f;
   int socPercent = 100;
   bool mainsOk = true;
+  uint32_t mainsMv = 0;
   bool babyCrying = false; // Info konteks dari AI cry detection via MQTT
   const char *fsm = "NORMAL";
   const char *clinicalCode = "IDLE_NORMAL";
@@ -177,7 +284,7 @@ struct IncubatorState {
 } state;
 
 // -------------------------------------------------------------------------
-// 4. HELPER JSON & PEMBACAAN NTC (PERSAMAAN BETA)
+// 4. HELPER JSON, DETEKSI I2C MLX90614, & PEMBACAAN PEMBAGI TEGANGAN PLN
 // -------------------------------------------------------------------------
 static void putNum(JsonObject obj, const char *key, float v, int decimals = 2) {
   if (isnan(v)) {
@@ -188,20 +295,47 @@ static void putNum(JsonObject obj, const char *key, float v, int decimals = 2) {
   obj[key] = roundf(v * p) / p;
 }
 
-float readNtcCelsius() {
-  uint32_t sum = 0;
-  for (int i = 0; i < NTC_SAMPLES; i++) {
-    sum += analogReadMilliVolts(NTC_PIN);
-    delayMicroseconds(200);
-  }
-  float mv = (float)sum / NTC_SAMPLES;
-  if (mv <= 10.0f || mv >= NTC_VCC_MV - 10.0f)
-    return NAN;
+bool probeI2cAddr(TwoWire &bus, uint8_t addr) {
+  bus.beginTransmission(addr);
+  return bus.endTransmission() == 0;
+}
 
-  float rNtc = NTC_R_SERIES * mv / (NTC_VCC_MV - mv);
-  float invT =
-      1.0f / (NTC_T_NOMINAL + 273.15f) + logf(rNtc / NTC_R_NOMINAL) / NTC_BETA;
-  return (1.0f / invT) - 273.15f;
+bool initMlx90614() {
+#if MLX_PREFERRED_BUS == 1
+  if (probeI2cAddr(I2C_Bus1, MLX_I2C_ADDR) &&
+      mlx.begin(MLX_I2C_ADDR, &I2C_Bus1)) {
+    mlxBusActive = 1;
+    return true;
+  }
+#elif MLX_PREFERRED_BUS == 0
+  if (probeI2cAddr(I2C_Bus0, MLX_I2C_ADDR) &&
+      mlx.begin(MLX_I2C_ADDR, &I2C_Bus0)) {
+    mlxBusActive = 0;
+    return true;
+  }
+#else
+  if (probeI2cAddr(I2C_Bus1, MLX_I2C_ADDR) &&
+      mlx.begin(MLX_I2C_ADDR, &I2C_Bus1)) {
+    mlxBusActive = 1;
+    return true;
+  }
+  if (probeI2cAddr(I2C_Bus0, MLX_I2C_ADDR) &&
+      mlx.begin(MLX_I2C_ADDR, &I2C_Bus0)) {
+    mlxBusActive = 0;
+    return true;
+  }
+#endif
+  mlxBusActive = -1;
+  return false;
+}
+
+uint32_t readMainsDividerMv() {
+  uint32_t sum = 0;
+  for (int i = 0; i < 4; i++) {
+    sum += analogReadMilliVolts(MAINS_DETECT_PIN);
+    delayMicroseconds(150);
+  }
+  return sum / 4;
 }
 
 // -------------------------------------------------------------------------
@@ -302,7 +436,7 @@ void updateStatusLeds() {
   digitalWrite(LED_RED_PIN, strcmp(state.fsm, "CRITICAL") == 0 ? HIGH : LOW);
 }
 
-// Tombol Fisik GPIO 5: Khusus mematikan buzzer CODE_BLUE (NTC <36.2 / >37.5,
+// Tombol Fisik GPIO 5: Khusus mematikan buzzer CODE_BLUE (MLX <36.2 / >37.5,
 // BPM <100 / >180)
 void checkMuteButton() {
   static bool lastBtnState = HIGH;
@@ -351,8 +485,26 @@ void updateBuzzer() {
 void readAllSensors() {
   uint32_t now = millis();
 
-  // 1. NTC Suhu Tubuh Bayi (GPIO 3)
-  state.ntcTemp = readNtcCelsius();
+  // 1. MLX90614 Suhu Tubuh Bayi Non-Kontak (I2C 0x5A)
+  if (!mlxOk)
+    mlxOk = initMlx90614();
+  if (mlxOk) {
+    float objC = mlx.readObjectTempC();
+    float ambC = mlx.readAmbientTempC();
+    if (!isnan(objC) && objC > -20.0f && objC < 100.0f) {
+      state.skinTemp = objC + MLX_TEMP_OFFSET_C;
+      state.mlxAmbient = (!isnan(ambC) && ambC > -20.0f && ambC < 100.0f)
+                             ? ambC
+                             : NAN;
+    } else {
+      state.skinTemp = NAN;
+      state.mlxAmbient = NAN;
+      mlxOk = false;
+    }
+  } else {
+    state.skinTemp = NAN;
+    state.mlxAmbient = NAN;
+  }
 
   // 2. SHT31 Suhu & RH Kabin (GPIO 8/9)
   if (!shtOk)
@@ -385,8 +537,17 @@ void readAllSensors() {
   if (abs(state.weightTotal) < 0.5f)
     state.weightTotal = 0.0f;
 
-  // 6. Simulasi PSU (GPIO 2) & Baterai SoC (GPIO 1)
+  // 6. Deteksi PLN Dual-Charging (GPIO 2 / ADC1) & Baterai SoC (GPIO 1)
+#if MAINS_USE_ADC_DIVIDER
+  state.mainsMv = readMainsDividerMv();
+  if (state.mainsMv >= MAINS_OK_MIN_MV)
+    state.mainsOk = true;
+  else if (state.mainsMv <= MAINS_FAIL_MAX_MV)
+    state.mainsOk = false;
+#else
   state.mainsOk = (digitalRead(MAINS_DETECT_PIN) == HIGH);
+  state.mainsMv = state.mainsOk ? 3300 : 0;
+#endif
   state.socPercent =
       USE_DUMMY_SOC
           ? 100
@@ -396,10 +557,11 @@ void readAllSensors() {
   // =======================================================================
   // 7. EVALUASI ATURAN CODE BLUE & FSM (SESUAI FILE TXT REKAN TIM)
   // =======================================================================
-  // A. Suhu tubuh bayi (NTC): Aman 36.2 - 37.5 C. Di luar itu -> Langsung
+  // A. Suhu tubuh bayi (MLX90614): Aman 36.2 - 37.5 C. Di luar itu -> Langsung
   // CODE_BLUE tanpa tunda!
-  bool ntcCodeBlue = !isnan(state.ntcTemp) && (state.ntcTemp < NTC_SAFE_MIN ||
-                                               state.ntcTemp > NTC_SAFE_MAX);
+  bool skinCodeBlue = !isnan(state.skinTemp) &&
+                      (state.skinTemp < SKIN_SAFE_MIN ||
+                       state.skinTemp > SKIN_SAFE_MAX);
 
   // B. Detak Jantung (Pulse Sensor):
   //    Jika tidak menempel -> hanya peringatan "sensor not attached" (WARN),
@@ -458,10 +620,11 @@ void readAllSensors() {
 
   // D. Kondisi Peringatan Kuning (WARN)
   bool sensorNotAttachedWarn = !state.heartContact;
+  bool mlxFaultWarn = !mlxOk;
   bool powerWarn = (!state.mainsOk || state.socPercent <= 20);
 
   // Kategorisasi Buzzer: CODE_BLUE (Fisiologis Bayi) wajib klik tombol GPIO 5!
-  bool codeBlueNow = (ntcCodeBlue || hrCodeBlueLow || hrCodeBlueHigh);
+  bool codeBlueNow = (skinCodeBlue || hrCodeBlueLow || hrCodeBlueHigh);
   if (codeBlueNow) {
     state.codeBlueLatched = true;
   }
@@ -477,12 +640,15 @@ void readAllSensors() {
   } else if (cabinCritical || powerCritical) {
     state.fsm = "CRITICAL";
     state.clinicalCode = cabinCritical ? "THERMAL_HAZARD" : "POWER_CRITICAL";
-  } else if (hrVitalAlert || sensorNotAttachedWarn || powerWarn) {
+  } else if (hrVitalAlert || sensorNotAttachedWarn || mlxFaultWarn ||
+             powerWarn) {
     state.fsm = "WARN";
     state.clinicalCode =
         hrVitalAlert
             ? "VITAL_SIGN_ALERT"
-            : (sensorNotAttachedWarn ? "SENSOR_NOT_ATTACHED" : "POWER_WARNING");
+            : (sensorNotAttachedWarn
+                   ? "SENSOR_NOT_ATTACHED"
+                   : (mlxFaultWarn ? "SENSOR_FAULT" : "POWER_WARNING"));
   } else {
     state.fsm = "NORMAL";
     state.clinicalCode = "IDLE_NORMAL";
@@ -506,7 +672,10 @@ void updateOledDisplays() {
     oled1.setCursor(0, 14);
     oled1.printf("KABIN: %.1fC | %.0f%%", state.shtTemp, state.shtHum);
     oled1.setCursor(0, 26);
-    oled1.printf("BAYI(NTC): %.2fC", state.ntcTemp);
+    if (mlxOk && !isnan(state.skinTemp))
+      oled1.printf("BAYI(MLX): %.2fC", state.skinTemp);
+    else
+      oled1.print("BAYI(MLX): --.--C [!]");
     oled1.setCursor(0, 38);
     if (state.heartContact && !isnan(state.heartBpm))
       oled1.printf("BPM: %.0f [MENEMPEL]", state.heartBpm);
@@ -527,7 +696,7 @@ void updateOledDisplays() {
                  DEMO_FAST_DELAY ? "DEMO30s" : "180s");
     oled2.drawFastHLine(0, 10, 128, SSD1306_WHITE);
     oled2.setCursor(0, 15);
-    oled2.printf("PSU: %s | SoC: %d%%", state.mainsOk ? "OK" : "FAIL!",
+    oled2.printf("%s | SoC:%d%%", state.mainsOk ? "PLN+SOL:OK" : "SOL+BAT!  ",
                  state.socPercent);
     oled2.setCursor(0, 27);
     oled2.printf("LED: %s",
@@ -549,8 +718,10 @@ void publishSensors() {
   JsonDocument doc;
   JsonObject root = doc.to<JsonObject>();
 
-  JsonObject ntc = root["ntc"].to<JsonObject>();
-  putNum(ntc, "temp", state.ntcTemp, 2);
+  JsonObject mlxObj = root["mlx90614"].to<JsonObject>();
+  putNum(mlxObj, "temp", state.skinTemp, 2);
+  putNum(mlxObj, "ambient", state.mlxAmbient, 2);
+  mlxObj["sensor_ok"] = mlxOk;
 
   JsonObject sht = root["sht31"].to<JsonObject>();
   putNum(sht, "temp", state.shtTemp, 2);
@@ -580,7 +751,9 @@ void publishSensors() {
   JsonObject pwr = root["power"].to<JsonObject>();
   pwr["soc_pct"] = state.socPercent;
   pwr["mains_ok"] = state.mainsOk;
-  pwr["status"] = state.mainsOk ? "PSU:OK" : "MAINS:FAIL";
+  pwr["mains_mv"] = state.mainsMv;
+  pwr["backup_source"] = "SOLAR_LIFEPO4_AUTONOMOUS";
+  pwr["status"] = state.mainsOk ? "PLN+SOLAR:OK" : "SOLAR+LIFEPO4";
 
   JsonObject alarm = root["alarm"].to<JsonObject>();
   alarm["fsm_state"] = state.fsm;
@@ -591,7 +764,7 @@ void publishSensors() {
   float refCabin = !isnan(state.shtTemp) ? state.shtTemp : state.dhtTemp;
   alarm["heater_cutoff"] =
       (!isnan(refCabin) && refCabin > CABIN_SAFE_MAX) ||
-      (!isnan(state.ntcTemp) && state.ntcTemp > NTC_SAFE_MAX);
+      (!isnan(state.skinTemp) && state.skinTemp > SKIN_SAFE_MAX);
   alarm["led_green"] = (strcmp(state.fsm, "NORMAL") == 0);
   alarm["led_yellow"] = (strcmp(state.fsm, "WARN") == 0);
   alarm["led_red"] = (strcmp(state.fsm, "CRITICAL") == 0);
@@ -666,25 +839,34 @@ void setup() {
   pinMode(LED_GREEN_PIN, OUTPUT);
   pinMode(LED_YELLOW_PIN, OUTPUT);
   pinMode(LED_RED_PIN, OUTPUT);
+#if MAINS_USE_ADC_DIVIDER
+  pinMode(MAINS_DETECT_PIN, INPUT);
+#else
   pinMode(MAINS_DETECT_PIN, INPUT_PULLUP);
+#endif
 
   analogReadResolution(12);
-  analogSetPinAttenuation(NTC_PIN, ADC_11db);
   analogSetPinAttenuation(PULSE_SENSOR_PIN, ADC_11db);
   analogSetPinAttenuation(POT_SOC_PIN, ADC_11db);
+#if MAINS_USE_ADC_DIVIDER
+  analogSetPinAttenuation(MAINS_DETECT_PIN, ADC_11db);
+  state.mainsMv = readMainsDividerMv();
+  state.mainsOk = (state.mainsMv >= 1750);
+#endif
 
   // Jalankan pembacaan Sensor Detak Jantung "Love" 3-Pin (GPIO 7) di Core 1
   xTaskCreatePinnedToCore(pulseSensorTask, "pulse", 4096, nullptr, 2, nullptr,
                           1);
 
-  // Bus I2C-0 (GPIO 8/9): SHT31 + OLED 1
+  // Bus I2C-0 (GPIO 8/9): SHT31 + OLED 1 (+ opsional MLX90614)
   I2C_Bus0.begin(I2C0_SDA, I2C0_SCL, 100000);
   shtOk = sht31.begin(0x44);
   oled1Ok = oled1.begin(SSD1306_SWITCHCAPVCC, 0x3C);
 
-  // Bus I2C-1 (GPIO 10/11): OLED 2 (0x3C)
+  // Bus I2C-1 (GPIO 10/11): OLED 2 (0x3C) + MLX90614 (0x5A)
   I2C_Bus1.begin(I2C1_SDA, I2C1_SCL, 100000);
   oled2Ok = oled2.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  mlxOk = initMlx90614();
 
   dht.begin();
   scale1.begin(LC1_DT, LC1_SCK);

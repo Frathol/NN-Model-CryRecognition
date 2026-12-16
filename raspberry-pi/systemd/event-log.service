@@ -1,0 +1,18 @@
+# systemd USER service untuk pencatat riwayat kejadian (event-log/event_logger.py).
+# Dipasang oleh setup_autostart.sh / pasang_kiriman.sh ke ~/.config/systemd/user/event-log.service
+# Mencatat alarm dari fsm.py, status ESP32 dan deteksi tangisan ke ~/incubator-logs/events.csv,
+# dan menyajikannya di 127.0.0.1:8082 (nginx: http://<ip-pi>/logs/events.csv).
+[Unit]
+Description=Smart Incubator - event log (riwayat alarm ke CSV)
+After=network-online.target
+
+[Service]
+Type=simple
+# Memakai akun MQTT "fsm" (hanya membaca; pencatat tidak pernah mengirim pesan)
+EnvironmentFile=%h/.config/smart-incubator/fsm.env
+ExecStart=__PY__ -u __LOGGER_PY__ --user fsm --log-dir %h/incubator-logs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

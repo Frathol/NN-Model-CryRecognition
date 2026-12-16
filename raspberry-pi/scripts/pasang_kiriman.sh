@@ -13,6 +13,8 @@
 #   4. Pasang ACL repo ke /etc/mosquitto bila tidak menghapus akun yang sedang dipakai.
 #   5. Bila belum ada: akun MQTT 'fsm' dan izin ESP32 membaca status tangisan.
 #   6. Jalankan ulang cry-recognition bila cry_service.py berubah, dan layanan fsm.
+#   7. Pasang layanan event-log (riwayat alarm ke CSV) dan konfigurasi nginx repo
+#      (diuji dengan nginx -t; bila gagal, konfigurasi lama dikembalikan).
 # =====================================================================
 set -euo pipefail
 
@@ -24,6 +26,8 @@ ACL_OWNER="${ACL_OWNER:-root:mosquitto}"
 PASSWD="${PASSWD:-/etc/mosquitto/passwd}"
 CONF_DIR="$HOME/.config/smart-incubator"
 UNIT="$HOME/.config/systemd/user/fsm.service"
+LOG_UNIT="$HOME/.config/systemd/user/event-log.service"
+NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/smart-incubator}"
 CRY_SVC="raspberry-pi/cry-recognition/cry_service.py"
 KEEP="raspberry-pi/cry-recognition/config.yaml"   # berisi password layanan di Pi -> jangan ditimpa
 
@@ -93,6 +97,8 @@ for f in "${FILES[@]}"; do
 done
 sudo test -f "$ACL" && sudo cp "$ACL" "$B/etc-smart-incubator.acl"
 [[ -f "$UNIT" ]] && cp "$UNIT" "$B/"
+[[ -f "$LOG_UNIT" ]] && cp "$LOG_UNIT" "$B/"
+sudo test -f "$NGINX_SITE" && sudo cp "$NGINX_SITE" "$B/nginx-smart-incubator.conf"
 sudo chown -R "$(id -un):$(id -gn)" "$B"
 cat > "$B/KEMBALIKAN.txt" <<TXT
 Mengembalikan versi sebelum kiriman $(date '+%Y-%m-%d %H:%M'):
@@ -100,6 +106,7 @@ Mengembalikan versi sebelum kiriman $(date '+%Y-%m-%d %H:%M'):
   sudo cp -a $B/www/. $WEB_ROOT/
   sudo cp $B/etc-smart-incubator.acl $ACL && sudo systemctl restart mosquitto
   systemctl --user restart fsm cry-recognition
+  sudo cp $B/nginx-smart-incubator.conf $NGINX_SITE && sudo systemctl reload nginx
 File yang sebelumnya belum ada di repo tidak dihapus otomatis.
 TXT
 
@@ -225,6 +232,43 @@ if [[ -n "$others" ]]; then
 fi
 
 # ---------------------------------------------------------------------
+step "Layanan event-log (riwayat alarm ke CSV)"
+LOGGER="$REPO/raspberry-pi/event-log/event_logger.py"
+if [[ ! -f "$LOGGER" || ! -f "$BASE/raspberry-pi/systemd/event-log.service" ]]; then
+  warn "event_logger.py / event-log.service tidak ada di kiriman; lewati."
+else
+  sed -e "s|__PY__|$PY|g" -e "s|__LOGGER_PY__|$LOGGER|g" "$BASE/raspberry-pi/systemd/event-log.service" > "$LOG_UNIT"
+  [[ -x "$PY" ]] || sed -i "s|$PY|/usr/bin/python3|" "$LOG_UNIT"
+  systemctl --user daemon-reload
+  systemctl --user enable event-log >/dev/null 2>&1
+  systemctl --user restart event-log
+  sleep 3
+  echo "event-log: $(systemctl --user is-active event-log)"
+  journalctl --user -u event-log -n 4 --no-pager -o cat || true
+fi
+
+step "nginx (/logs/ untuk unduh riwayat)"
+REPO_NGINX="$REPO/raspberry-pi/nginx/smart-incubator.conf"
+if [[ ! -f "$REPO_NGINX" ]] || ! sudo test -f "$NGINX_SITE"; then
+  echo "Konfigurasi nginx repo/aktif tidak ditemukan; lewati (jalankan setup_pi.sh)."
+elif sudo cmp -s "$REPO_NGINX" "$NGINX_SITE"; then
+  echo "Konfigurasi nginx sudah sama dengan repo."
+else
+  sudo cp "$NGINX_SITE" "$NGINX_SITE.bak"
+  sudo install -m 644 "$REPO_NGINX" "$NGINX_SITE"
+  if sudo nginx -t 2>/dev/null; then
+    sudo systemctl reload nginx
+    echo "Konfigurasi nginx repo dipasang (yang lama ada di backup)."
+  else
+    sudo cp "$NGINX_SITE.bak" "$NGINX_SITE"
+    warn "nginx -t gagal dengan konfigurasi repo; konfigurasi lama dikembalikan."
+  fi
+  sudo rm -f "$NGINX_SITE.bak"
+fi
+sudo test -s /etc/nginx/smart-incubator-camera.htpasswd \
+  || warn "Akun kamera nginx belum ada -> unduh riwayat & kamera minta password; jalankan setup_camera.sh"
+
+# ---------------------------------------------------------------------
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 step "Selesai"
 cat <<TXT
@@ -232,6 +276,7 @@ Dashboard : http://${IP:-<ip-pi>}/   (tekan Ctrl+Shift+R di browser)
 Masuk     : akun MQTT 'dashboard' dan password-nya
 Backup    : $B   (cara mengembalikan ada di KEMBALIKAN.txt)
 Log       : journalctl --user -u fsm -f    |    journalctl --user -u cry-recognition -f
+Riwayat   : ~/incubator-logs/events.csv  (unduh dari tombol Download CSV di Event log)
 Uji alarm : matikan ESP32, lalu
             MQTT_PASSWORD='<pw admin>' python3 $REPO/raspberry-pi/scripts/test_alarm_scenarios.py
 TXT

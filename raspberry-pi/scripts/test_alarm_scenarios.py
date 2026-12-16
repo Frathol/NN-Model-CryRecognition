@@ -65,14 +65,14 @@ NORMAL = (36.8, 140, True)
 
 
 def sensors_payload(skin, bpm, contact, uptime):
-    """Format JSON sama seperti firmware ESP32 (NTC, SHT31, DHT11, pulse sensor, berat, daya)."""
+    """Format JSON sama seperti firmware ESP32 (MLX90614, SHT31, DHT11, pulse sensor, berat, daya)."""
     return json.dumps({
-        "ntc": {"temp": skin},
+        "mlx90614": {"temp": skin, "ambient": 33.0, "sensor_ok": True},
         "sht31": {"temp": 33.0, "hum": 60.0},
         "dht11": {"temp": 33.2, "hum": 62.0},
         "heart": {"bpm": bpm, "contact": contact, "ir": 2000 if contact else 100, "sensor_ok": True},
         "weight": {"total_g": 2850.0, "left_g": 2842.0, "right_g": 2858.0, "sensor_ok": True},
-        "power": {"soc_pct": 90, "mains_ok": True, "status": "PSU:OK"},
+        "power": {"soc_pct": 90, "mains_ok": True, "mains_mv": 2980, "backup_source": "SOLAR_LIFEPO4_AUTONOMOUS", "status": "PLN+SOLAR:OK"},
         "alarm": {"fsm_state": "NORMAL", "buzzer_muted": False, "hr_high_delay_s": args.esp_delay},
         "fsm_state": "NORMAL",
         "uptime_s": uptime,

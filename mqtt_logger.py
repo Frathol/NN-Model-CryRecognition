@@ -35,17 +35,17 @@ def on_message(client, userdata, msg):
     hr = data.get("hr", "")
     cry = data.get("cry", data.get("crying", ""))
     reason = data.get("reason", "")
-    infer_ms = data.get("infer_ms", "")
+    infer_ms = data.get("infer_ms", data.get("latency_ms", ""))
     state = data.get("state", "")
     alerts = str(data.get("active_alerts", ""))
     advisory = data.get("advisory", "")
 
     if topic == "incubator/sensors":
-        # Payload ESP32 bersarang: {"ntc":{"temp"},"sht31":{"temp","hum"},"heart":{"bpm"},...}
+        # Payload ESP32 bersarang: {"mlx90614":{"temp"},"sht31":{"temp","hum"},"heart":{"bpm"},...}
         sht, dht = data.get("sht31") or {}, data.get("dht11") or {}
         t_air = sht.get("temp") if sht.get("temp") is not None else dht.get("temp", "")
         rh = sht.get("hum") if sht.get("hum") is not None else dht.get("hum", "")
-        t_skin = (data.get("ntc") or {}).get("temp", "")
+        t_skin = ((data.get("mlx90614") or data.get("ntc")) or {}).get("temp", "")
         hr = (data.get("heart") or {}).get("bpm", "")
     elif topic == "incubator/fsm/state":
         tel = data.get("telemetry_summary") or {}

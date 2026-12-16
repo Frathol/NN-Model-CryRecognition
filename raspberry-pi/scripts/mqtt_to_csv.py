@@ -45,10 +45,11 @@ FIXED_COLS = ["timestamp"]
 SCHEMAS = {
     "incubator/sensors": [
         "timestamp", "fsm_state",
-        "ntc.temp", "sht31.temp", "sht31.hum", "dht11.temp", "dht11.hum",
+        "mlx90614.temp", "mlx90614.ambient", "mlx90614.sensor_ok",
+        "sht31.temp", "sht31.hum", "dht11.temp", "dht11.hum",
         "heart.bpm", "heart.contact", "heart.ir", "heart.sensor_ok",
         "weight.total_g", "weight.left_g", "weight.right_g", "weight.sensor_ok",
-        "power.soc_pct", "power.mains_ok", "power.status",
+        "power.soc_pct", "power.mains_ok", "power.mains_mv", "power.backup_source", "power.status",
         "alarm.fsm_state", "alarm.clinical_code", "alarm.buzzer_mode", "alarm.buzzer_muted",
         "alarm.heater_cutoff", "alarm.led_green", "alarm.led_yellow", "alarm.led_red",
         "uptime_s", "rssi",

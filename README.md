@@ -6,13 +6,15 @@ ditampilkan real-time di web dashboard.
 ```
 ┌──────────────────────┐   MQTT 1883    ┌─────────────────── Raspberry Pi 5 ───────────────────┐
 │ ESP32-S3             │ ─────────────▶ │ Mosquitto ◀── cry_service.py ◀── Mic Bluetooth (HFP) │
-│  NTC (ADC)           │ incubator/     │    │            (TFLite)                             │
-│  SHT31 (I2C0)        │  sensors       │    │ WebSockets 9001 (lokal)                         │
-│  DHT11               │                │    ▼                                                 │
-│  MAX30102 (I2C1)     │                │  nginx :80 ── /       → dashboard (HTML/JS)          │
-└──────────────────────┘                │           └─ /mqtt   → proxy ke Mosquitto WS         │
-                                        └──────────────────────────────────────────────────────┘
-                                                         ▲ browser (HP / laptop di LAN)
+│  MLX90614 (I2C, 0x5A)│ incubator/     │    │            (TFLite)                             │
+│  SHT31 (I2C0, 0x44)  │  sensors       │    ▼                                                 │
+│  DHT11 (GPIO4)       │                │  nginx :80 ── /       → dashboard (HTML/JS)          │
+│  Pulse 3-Pin (GPIO7) │                │           └─ /mqtt   → proxy ke Mosquitto WS         │
+│  2x HX711 + 2x OLED  │                └──────────────────────────────────────────────────────┘
+└──────────────────────┘                                 ▲ browser (HP / laptop di LAN)
+          ▲
+          │ Dual-Charging DC-UPS (0 ms pasif):
+          │ PLN Charger 14.6V (Dioda) + Panel Surya 9V/ZK-4KX + LiFePO4 12.8V 6Ah
 ```
 
 ## Isi proyek
@@ -33,20 +35,23 @@ ditampilkan real-time di web dashboard.
 
 ## 1. Wiring ESP32-S3 (DevKitC-1)
 
-| Sensor | Pin sensor | ESP32-S3 |
-|---|---|---|
-| SHT31 | VIN / GND / SDA / SCL | 3V3 / GND / **GPIO8** / **GPIO9** |
-| MAX30102 | VIN / GND / SDA / SCL | 3V3 / GND / **GPIO17** / **GPIO18** |
-| DHT11 | VCC / DATA / GND | 3V3 / **GPIO4** (+ pull-up 10 kΩ ke 3V3 bila modul tanpa resistor) / GND |
-| NTC 10k | divider | `3V3 ── 10 kΩ ──┬── NTC ── GND`, titik tengah ke **GPIO1** |
-| HX711 + load cell | VCC / GND / DT / SCK | 3V3 / GND / **GPIO5** / **GPIO6** (load cell ke E+/E−/A+/A− modul HX711) |
+Tabel pinout utama yang sinkron dengan `esp32s3-firmware/include/config.h` dan `src/main.cpp` (rincian lengkap seluruh pin LED, tombol, buzzer, dan OLED ada di [Panduan Firmware](esp32s3-firmware/README.md)):
 
-- NTC wajib di pin ADC1 (GPIO1–10): ADC2 tidak bisa dipakai saat WiFi aktif.
-- MAX30102 sengaja di bus I2C kedua supaya pembacaan detak jantung (100 Hz, di task FreeRTOS
-  sendiri) tidak terganggu pembacaan SHT31/DHT11.
-- Sesuaikan `NTC_BETA`, `NTC_R_NOMINAL`, `NTC_R_SERIES` dengan datasheet NTC Anda.
-- Pakai **MAX30100**? Library SparkFun hanya untuk MAX30102/30105; ganti dengan
-  `oxullo/MAX30100lib` dan sesuaikan `heartRateTask()`.
+| Sensor / Modul | Pin modul | ESP32-S3 | Keterangan |
+|---|---|---|---|
+| **SHT31** + **OLED 1** | SDA / SCL | **GPIO 8** / **GPIO 9** | Bus I2C-0 (`100 kHz`; SHT31 `0x44`, OLED 1 `0x3C`) |
+| **OLED 2** + **MLX90614** | SDA / SCL | **GPIO 10** / **GPIO 11** | Bus I2C-1 (`100 kHz`; OLED 2 `0x3C`, MLX90614 `0x5A`, suplai **`3V3`**) |
+| **DHT11** (cadangan) | VCC / DATA / GND | 3V3 / **GPIO 4** / GND | Pull-up `10 kΩ` ke `3V3` bila modul tanpa resistor |
+| **Pulse Sensor 3-Pin** | `+` / `S` / `-` | 3V3 / **GPIO 7** / GND | `ADC1`, task FreeRTOS `~100 Hz` di Core 1 |
+| **HX711 #1 & #2** (berat) | DT / SCK | **GPIO 16/17** & **GPIO 18/21** | Load cell kiri (`16/17`) dan kanan (`18/21`) |
+| **Tombol Mute & Buzzer** | Switch / Signal | **GPIO 5** / **GPIO 6** | Mute alarm *Code Blue* & buzzer kabin |
+| **LED Hijau / Kuning / Merah** | Anoda | **GPIO 12 / 13 / 14** | Indikator status `NORMAL` / `WARN` / `CRITICAL` |
+| **Potensio SoC & `MAINS_FAIL`** | ADC1 | **GPIO 1** & **GPIO 2** | `GPIO 2` membaca pembagi `39 kΩ / 10 kΩ` dari Charger PLN |
+
+- Seluruh sensor analog (`Pulse`, `SoC`, `MAINS_FAIL`) wajib di pin **ADC1 (`GPIO 1–10`)**: `ADC2` tidak dapat dipakai saat WiFi aktif.
+- **MLX90614 (`0x5A`)** otomatis terdeteksi di Bus I2C-1 (`GPIO 10/11`, disarankan) maupun Bus I2C-0 (`GPIO 8/9`). Pin **`GPIO 3`** (bekas NTC lama) saat ini **kosong/bebas**.
+- **Rangkaian Dual-Charging (Otonom):** Charger PLN `14.6 V` (via Dioda Schottky 5A) dan Panel Surya `9 V` → `ZK-4KX` (`14.2 V` via Dioda Schottky 5A) mengisi paralel **Baterai LiFePO4 `12.8 V 6 Ah`** untuk menyuplai Pi 5 (`XL4015 #1`, `5.10 V`) dan ESP32-S3 (`XL4015 #2`, `5.00 V` ke pin `5V/VIN`) tanpa jeda (*0 ms failover*).
+- Untuk mengubah pemetaan pin, cukup edit `esp32s3-firmware/include/config.h` tanpa mengubah logika di `src/main.cpp`.
 
 ## 2. Setup Raspberry Pi 5
 
@@ -153,7 +158,7 @@ Buka `http://<ip-pi>/` dari perangkat di jaringan yang sama. Batas alarm
 
 | Topic | Arah | Isi |
 |---|---|---|
-| `incubator/sensors` | ESP32 → | `{"ntc":{"temp"},"sht31":{"temp","hum"},"dht11":{"temp","hum"},"heart":{"bpm","contact","ir","sensor_ok"},"weight":{"g","raw","calibrated","sensor_ok"},"uptime_s","rssi"}` tiap 2 detik; nilai gagal = `null` |
+| `incubator/sensors` | ESP32 → | `{"mlx90614":{"temp","ambient","sensor_ok"},"sht31":{"temp","hum"},"dht11":{"temp","hum"},"heart":{"bpm","contact","ir","sensor_ok"},"weight":{"total_g","left_g","right_g","sensor_ok"},"power":{"soc_pct","mains_ok","mains_mv","backup_source","status"},"alarm":{...},"fsm_state","uptime_s","rssi"}` tiap 5 detik; nilai gagal = `null` |
 | `incubator/esp32/status` | ESP32 → | `online` / `offline` (retained, Last Will) |
 | `incubator/cry/result` | Pi → | `{"label","confidence","cry_prob","probabilities","level_db","is_cry","latency_ms","ts"}` tiap jendela |
 | `incubator/cry/state` | Pi → | `{"crying","since","cry_prob","ts"}` (retained, hanya saat berubah) |

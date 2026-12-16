@@ -29,6 +29,9 @@ $files = @(
   ".gitignore",
   "raspberry-pi/dashboard",
   "raspberry-pi/systemd/fsm.service",
+  "raspberry-pi/systemd/event-log.service",
+  "raspberry-pi/event-log/event_logger.py",
+  "raspberry-pi/nginx/smart-incubator.conf",
   "raspberry-pi/mosquitto/smart-incubator.acl",
   "raspberry-pi/cry-recognition/cry_service.py",
   "raspberry-pi/loadcell",
@@ -40,6 +43,8 @@ $files = @(
   "raspberry-pi/scripts/setup_pi.sh",
   "raspberry-pi/scripts/setup_autostart.sh",
   "raspberry-pi/scripts/setup_camera.sh",
+  "esp32s3-firmware/platformio.ini",
+  "esp32s3-firmware/include/config.h",
   "esp32s3-firmware/src/main.cpp"
 )
 foreach ($f in $files) { if (-not (Test-Path $f)) { throw "File tidak ditemukan: $f" } }
