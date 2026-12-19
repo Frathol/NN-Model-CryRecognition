@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from cry_service import BASE, build_model, load_config
+from cry_service import BASE, build_model, load_config, resample
 
 
 def main():
@@ -26,6 +26,7 @@ def main():
     m = build_model(cfg)
 
     print("=" * 64)
+    print("Tipe model   :", cfg["model"].get("type", "single"))
     print("File model   :", cfg["model"]["path"])
     for d in m.interp.get_input_details():
         print(f"Input        : {d['name']} shape={[int(v) for v in d['shape']]} dtype={d['dtype'].__name__}"
@@ -33,6 +34,8 @@ def main():
     for d in m.interp.get_output_details():
         print(f"Output       : {d['name']} shape={[int(v) for v in d['shape']]} dtype={d['dtype'].__name__}")
     print("Labels       :", m.labels or "(labels.txt kosong)")
+    if hasattr(m, "reasons"):
+        print("Stage 2      :", ", ".join(m.reasons), f"(aktif saat P(cry) >= {m.threshold:.2f})")
     print("Preprocessing:", m.plan.describe())
     if m.plan.type == "waveform" and m.plan.window_samples == 15600 and m.plan.sample_rate != 16000:
         print("!! Input 15600 sampel = ciri model YAMNet (16 kHz). Set features.sample_rate: 16000")
@@ -48,9 +51,10 @@ def main():
     print("Uji noise    :", m.predict(noise))
 
     if args.wav:
-        import librosa
-        y, _ = librosa.load(args.wav, sr=m.plan.sample_rate, mono=True)
-        print(f"Uji {args.wav}:", m.predict(y))
+        import soundfile as sf
+        y, sr = sf.read(args.wav, dtype="float32", always_2d=True)
+        y = resample(y.mean(axis=1), sr, m.plan.sample_rate)
+        print(f"Uji {args.wav}:", m.predict(y[:m.plan.window_samples]))
 
     print("=" * 64)
     print("Cocokkan 'Preprocessing' di atas dengan kode training Anda:\n"

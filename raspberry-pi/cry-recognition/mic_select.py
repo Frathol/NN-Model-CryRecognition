@@ -122,20 +122,31 @@ def _sounddevice_mics() -> list[Mic]:
     return mics
 
 
-def list_mics() -> tuple[list[Mic], bool]:
-    """(daftar mic urut prioritas, pakai_pipewire)."""
+def list_mics(refresh_idle: bool = False) -> tuple[list[Mic], bool]:
+    """(daftar mic urut prioritas, pakai_pipewire).
+
+    refresh_idle=True HANYA boleh dipakai saat tidak ada stream audio yang sedang terbuka,
+    agar PortAudio membaca ulang perangkat USB yang baru dicolok bila PipeWire tidak aktif.
+    """
     mics = _pipewire_mics()
     if mics is not None:
         return sorted(mics, key=rank), True
     try:
+        if refresh_idle:
+            import sounddevice as sd
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception:   # noqa: BLE001
+                pass
         return sorted(_sounddevice_mics(), key=rank), False
     except Exception as e:   # noqa: BLE001
         log.debug("sounddevice: %s", e)
         return [], False
 
 
-def best_mic() -> Mic | None:
-    mics, _ = list_mics()
+def best_mic(refresh_idle: bool = False) -> Mic | None:
+    mics, _ = list_mics(refresh_idle=refresh_idle)
     return mics[0] if mics else None
 
 

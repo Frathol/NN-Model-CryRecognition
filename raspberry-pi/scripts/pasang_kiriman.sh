@@ -112,7 +112,7 @@ TXT
 
 # ---------------------------------------------------------------------
 step "Menyalin file proyek ke repo"
-cry_before=$(md5sum "$REPO/$CRY_SVC" 2>/dev/null | cut -d' ' -f1 || true)
+cry_before=$(md5sum "$REPO"/raspberry-pi/cry-recognition/*.py 2>/dev/null | md5sum | cut -d' ' -f1 || true)
 n_new=0; n_upd=0; n_same=0
 for f in "${FILES[@]}"; do
   if [[ ! -f "$REPO/$f" ]]; then
@@ -196,9 +196,9 @@ fi
 
 # ---------------------------------------------------------------------
 step "Layanan deteksi tangisan (cry-recognition)"
-cry_after=$(md5sum "$REPO/$CRY_SVC" 2>/dev/null | cut -d' ' -f1 || true)
+cry_after=$(md5sum "$REPO"/raspberry-pi/cry-recognition/*.py 2>/dev/null | md5sum | cut -d' ' -f1 || true)
 if [[ "$cry_before" == "$cry_after" ]]; then
-  echo "cry_service.py tidak berubah; layanan tidak dijalankan ulang."
+  echo "Modul cry-recognition tidak berubah; layanan tidak dijalankan ulang."
 elif systemctl --user cat cry-recognition >/dev/null 2>&1; then
   systemctl --user restart cry-recognition
   sleep 5

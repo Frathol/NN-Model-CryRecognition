@@ -57,8 +57,10 @@ def load_config(path: Path) -> dict:
 def build_model(cfg: dict):
     if cfg["model"].get("type") == "two_stage":
         from two_stage_model import TwoStageModel
+        cfg_thr = (cfg.get("inference") or {}).get("cry_threshold")
         model = TwoStageModel(cfg["model"].get("dir", str(BASE / "model")),
-                              num_threads=int(cfg["model"].get("num_threads", 4)))
+                              num_threads=int(cfg["model"].get("num_threads", 4)),
+                              threshold=float(cfg_thr) if cfg_thr is not None else None)
         log.info("Model 2 tahap: input %s, ambang %.2f, alasan %s",
                  model.input_shape, model.threshold, ", ".join(model.reasons))
         log.info("Preprocessing: %s", model.plan.describe())
@@ -88,31 +90,61 @@ def level_db(y: np.ndarray) -> float:
 
 # ----------------------------------------------------------------------
 class AudioRing:
-    """Menyimpan N detik audio terakhir dari callback sounddevice."""
+    """Ring buffer NumPy float32 berkapasitas tetap untuk N detik audio terakhir."""
 
     def __init__(self, seconds: float, rate: int):
-        self.seconds = seconds
-        self.rate = rate
-        self.buf = deque(maxlen=int(seconds * rate))
+        self.seconds = float(seconds)
         self.lock = threading.Lock()
+        self._alloc(rate)
+
+    def _alloc(self, rate: int):
+        self.rate = int(rate)
+        self.cap = max(1, int(self.seconds * self.rate))
+        self.buf = np.zeros(self.cap, dtype=np.float32)
+        self.write_pos = 0
+        self.filled = 0
         self.last_data = time.monotonic()
 
     def reset(self, rate: int):
-        """Dipanggil jika mic ternyata berjalan di sample rate lain."""
+        """Dipanggil sebelum stream dimulai bila sample rate perangkat berbeda."""
         with self.lock:
-            self.rate = rate
-            self.buf = deque(maxlen=int(seconds * rate)) if (seconds := self.seconds) else deque()
-            self.last_data = time.monotonic()
+            self._alloc(rate)
 
     def push(self, block: np.ndarray):
+        b = np.asarray(block, dtype=np.float32).ravel()
+        m = len(b)
+        if m == 0:
+            return
         with self.lock:
-            self.buf.extend(block)
+            if m >= self.cap:
+                self.buf[:] = b[-self.cap:]
+                self.write_pos = 0
+                self.filled = self.cap
+            else:
+                end = self.write_pos + m
+                if end <= self.cap:
+                    self.buf[self.write_pos:end] = b
+                else:
+                    first = self.cap - self.write_pos
+                    self.buf[self.write_pos:] = b[:first]
+                    self.buf[:end - self.cap] = b[first:]
+                self.write_pos = end % self.cap
+                self.filled = min(self.cap, self.filled + m)
             self.last_data = time.monotonic()
 
     def latest(self, n: int) -> np.ndarray:
         with self.lock:
-            data = np.fromiter(self.buf, dtype=np.float32, count=len(self.buf))
-        return data[-n:]
+            k = min(int(n), self.filled)
+            if k <= 0:
+                return np.empty(0, dtype=np.float32)
+            start = (self.write_pos - k) % self.cap
+            if start + k <= self.cap:
+                return self.buf[start:start + k].copy()
+            first = self.cap - start
+            out = np.empty(k, dtype=np.float32)
+            out[:first] = self.buf[start:]
+            out[first:] = self.buf[:k - first]
+            return out
 
 
 def find_device(spec):
@@ -128,33 +160,43 @@ def find_device(spec):
 
 
 def open_stream(cfg: dict, ring: AudioRing, mic=None):
-    """Buka stream input; jika rate tidak didukung, pakai rate default perangkat.
+    """Buka stream input dengan fallback sample rate & jumlah channel (mono -> stereo).
 
     mic = mic_select.Mic (mode otomatis) atau None (pakai audio.device dari config).
     """
     import sounddevice as sd
     acfg = cfg["audio"]
     dev = mic_select.activate(mic) if mic is not None else find_device(acfg.get("device"))
-    channels = int(acfg.get("channels", 1))
+    req_ch = max(1, int(acfg.get("channels", 1)))
 
     def cb(indata, frames, t, status):
         if status:
             log.debug("audio status: %s", status)
-        ring.push(indata.mean(axis=1) if indata.shape[1] > 1 else indata[:, 0].copy())
+        ring.push(indata.mean(axis=1) if indata.shape[1] > 1 else indata[:, 0])
 
-    rates = [int(acfg.get("capture_rate", 16000))]
     info = sd.query_devices(dev, "input")
-    rates.append(int(info["default_samplerate"]))
+    max_ch = max(1, int(info.get("max_input_channels", 1) or 1))
+    ch_candidates = list(dict.fromkeys([c for c in (req_ch, 1, min(2, max_ch)) if 1 <= c <= max_ch])) or [1]
+    rate_candidates = list(dict.fromkeys([
+        int(acfg.get("capture_rate", 16000)),
+        int(info.get("default_samplerate", 16000) or 16000),
+        48000,
+        44100,
+        16000,
+    ]))
+
     last_err = None
-    for r in rates:
-        try:
-            s = sd.InputStream(device=dev, channels=channels, samplerate=r, dtype="float32",
-                               blocksize=int(r * 0.1), callback=cb)
-            s.start()
-            log.info("Mic dibuka @ %d Hz (%s)", r, mic.label() if mic else info["name"])
-            return s, r
-        except Exception as e:   # noqa: BLE001
-            last_err = e
+    for r in rate_candidates:
+        for ch in ch_candidates:
+            try:
+                s = sd.InputStream(device=dev, channels=ch, samplerate=r, dtype="float32",
+                                   blocksize=int(r * 0.1), callback=cb)
+                ring.reset(r)
+                s.start()
+                log.info("Mic dibuka @ %d Hz, %d ch (%s)", r, ch, mic.label() if mic else info["name"])
+                return s, r
+            except Exception as e:   # noqa: BLE001
+                last_err = e
     raise RuntimeError(f"Gagal membuka mic: {last_err}")
 
 
@@ -361,7 +403,7 @@ class CryService:
         warned_at, bt_tried = -1e9, -1e9
         bt_mac = os.environ.get("BT_MIC_MAC", "").strip()
         while not self.stop.is_set():
-            mic = mic_select.best_mic()
+            mic = mic_select.best_mic(refresh_idle=True)
             now = time.monotonic()
             # belum ada mic USB/Bluetooth -> coba sambungkan mic Bluetooth yang sudah dipairing
             if bt_mac and (mic is None or mic.kind == "other") and now - bt_tried > 30:
@@ -413,8 +455,6 @@ class CryService:
             ring = AudioRing(win_s + 2.0, int(self.cfg["audio"].get("capture_rate", 16000)))
             try:
                 stream, cap_rate = open_stream(self.cfg, ring, mic)
-                if cap_rate != ring.rate:
-                    ring.reset(cap_rate)
             except Exception as e:   # noqa: BLE001
                 log.error("%s — coba lagi 5 detik", e)
                 self._status("no_mic")

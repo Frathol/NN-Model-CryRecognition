@@ -21,7 +21,7 @@ parser.add_argument("--port", type=int, default=1883)
 parser.add_argument("--user", default="cryservice")
 parser.add_argument("--password", default=os.environ.get("MQTT_PASSWORD", ""))
 parser.add_argument("--device", type=int, default=None)
-parser.add_argument("--sr-in", type=int, default=untuk model tflite apsayaakah sudah 48000)
+parser.add_argument("--sr-in", type=int, default=48000)
 parser.add_argument("--simulate", action="store_true")
 args = parser.parse_args()
 
@@ -168,28 +168,67 @@ def step_window(w):
         publish_state(rule, reason_label, reason_conf, reason_probs)
     return payload
 
-if args.simulate:
-    while True:
-        phase = (seq // 10) % 3
-        t = np.linspace(0, 1.0, 8000, endpoint=False, dtype=np.float32)
-        if phase == 0:
-            w = np.zeros(8000, dtype=np.float32)
-        elif phase == 1:
-            w = np.random.normal(0, 0.05, 8000).astype(np.float32)
-        else:
-            w = (0.3 * np.sin(2 * np.pi * 450 * t) + 0.2 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
-        print("Published:", step_window(w))
-        time.sleep(0.5)
-else:
-    import sounddevice as sd
-    SR_IN = args.sr_in
-    g, HOP = gcd(8000, SR_IN), SR_IN // 2
-    blocks = collections.deque(maxlen=2)
-    with sd.InputStream(samplerate=SR_IN, channels=1, dtype="float32", blocksize=HOP, device=args.device) as stream:
+try:
+    if args.simulate:
         while True:
-            blk, _ = stream.read(HOP)
-            blocks.append(blk[:, 0])
-            if len(blocks) < 2:
-                continue
-            w = resample_poly(np.concatenate(blocks), 8000 // g, SR_IN // g).astype(np.float32)
-            step_window(w)
+            phase = (seq // 10) % 3
+            t = np.linspace(0, 1.0, 8000, endpoint=False, dtype=np.float32)
+            if phase == 0:
+                w = np.zeros(8000, dtype=np.float32)
+            elif phase == 1:
+                w = np.random.normal(0, 0.05, 8000).astype(np.float32)
+            else:
+                w = (0.3 * np.sin(2 * np.pi * 450 * t) + 0.2 * np.sin(2 * np.pi * 900 * t)).astype(np.float32)
+            print("Published:", step_window(w))
+            time.sleep(0.5)
+    else:
+        import sounddevice as sd
+        info = sd.query_devices(args.device, "input")
+        max_ch = max(1, int(info.get("max_input_channels", 1) or 1))
+        ch_candidates = list(dict.fromkeys([c for c in (1, min(2, max_ch)) if 1 <= c <= max_ch])) or [1]
+        sr_candidates = list(dict.fromkeys([
+            int(args.sr_in),
+            int(info.get("default_samplerate", 16000) or 16000),
+            16000,
+        ]))
+        stream, SR_IN, CH_IN, last_err = None, int(args.sr_in), 1, None
+        for sr_try in sr_candidates:
+            for ch_try in ch_candidates:
+                try:
+                    s = sd.InputStream(samplerate=sr_try, channels=ch_try, dtype="float32",
+                                       blocksize=sr_try // 2, device=args.device)
+                    s.start()
+                    stream, SR_IN, CH_IN = s, sr_try, ch_try
+                    break
+                except Exception as e:
+                    last_err = e
+            if stream is not None:
+                break
+        if stream is None:
+            raise RuntimeError(f"Gagal membuka mikrofon: {last_err}")
+
+        print(f"[Audio] Mikrofon aktif @ {SR_IN} Hz, {CH_IN} ch ({info.get('name', '?')})")
+        g, HOP = gcd(8000, SR_IN), SR_IN // 2
+        blocks = collections.deque(maxlen=2)
+        try:
+            while True:
+                blk, _ = stream.read(HOP)
+                mono = blk.mean(axis=1) if blk.shape[1] > 1 else blk[:, 0]
+                blocks.append(mono.copy())
+                if len(blocks) < 2:
+                    continue
+                w = resample_poly(np.concatenate(blocks), 8000 // g, SR_IN // g).astype(np.float32)[:8000]
+                step_window(w)
+        finally:
+            stream.stop()
+            stream.close()
+except KeyboardInterrupt:
+    print("\n[Audio] Dihentikan oleh pengguna.")
+finally:
+    if cry_state["crying"]:
+        cry_state["crying"], cry_state["since"], cry_state["reason"] = False, None, "none"
+        publish_state()
+    client.publish(TOPIC_STATUS, "offline", qos=1, retain=True)
+    time.sleep(0.2)
+    client.loop_stop()
+    client.disconnect()
