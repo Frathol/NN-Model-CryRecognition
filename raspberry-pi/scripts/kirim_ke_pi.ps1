@@ -28,6 +28,8 @@ $files = @(
   "fsm.py",
   ".gitignore",
   "raspberry-pi/dashboard",
+  "raspberry-pi/camera/camera_service.py",
+  "raspberry-pi/systemd/camera.service",
   "raspberry-pi/systemd/fsm.service",
   "raspberry-pi/systemd/event-log.service",
   "raspberry-pi/event-log/event_logger.py",

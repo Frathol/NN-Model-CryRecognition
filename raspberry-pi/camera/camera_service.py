@@ -300,6 +300,7 @@ class Recorder:
             except FileNotFoundError:
                 self.proc, self.last_error = None, "ffmpeg belum terpasang (sudo apt install ffmpeg)"
                 return {"ok": False, "error": self.last_error}
+            self.latest = None
             self.started, self.dropped, self.last_error = time.time(), 0, None
             self.stop_evt.clear()
             self.writer = threading.Thread(target=self._writer, args=(self.proc,), daemon=True)
@@ -345,14 +346,25 @@ class Recorder:
         if writer and writer is not threading.current_thread():
             writer.join(timeout=5)
         self.latest = None
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
+        # Jangan panggil proc.stdin.close() sebelum proc.communicate(): di Python Linux (POSIX),
+        # communicate() memanggil self.stdin.flush() yang memicu ValueError pada file tertutup.
+        err = b""
         try:
             _, err = proc.communicate(timeout=30)
         except subprocess.TimeoutExpired:
-            proc.kill(); _, err = proc.communicate()
+            proc.kill()
+            _, err = proc.communicate()
+        except (ValueError, OSError):
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if proc.stderr:
+                try:
+                    err = proc.stderr.read()
+                except (ValueError, OSError):
+                    pass
         part = final.with_suffix(".part")
         if proc.returncode == 0 and part.exists() and part.stat().st_size > 0:
             part.replace(final)
@@ -708,8 +720,21 @@ def main():
 
     out_dir = Path(args.record_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
-    for stale in out_dir.glob("rec_*.part"):           # sisa rekaman yang terputus
-        stale.unlink(missing_ok=True)
+    for stale in out_dir.glob("rec_*.part"):           # pulihkan MP4 utuh atau hapus sisa rusak
+        mp4 = stale.with_suffix(".mp4")
+        recovered = False
+        if not mp4.exists() and stale.stat().st_size > 0:
+            cap = cv2.VideoCapture(str(stale), cv2.CAP_FFMPEG)
+            try:
+                if cap.isOpened() and cap.get(cv2.CAP_PROP_FRAME_COUNT) > 0:
+                    cap.release()
+                    stale.replace(mp4)
+                    log.info("Rekaman .part yang utuh dipulihkan menjadi: %s", mp4.name)
+                    recovered = True
+            finally:
+                cap.release()
+        if not recovered:
+            stale.unlink(missing_ok=True)
 
     rec = Recorder(out_dir, args.fps, args.max_minutes * 60, args.min_free_mb)
     cam = Camera(args, rec)

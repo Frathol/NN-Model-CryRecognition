@@ -4,16 +4,17 @@ Dokumen ini merangkum seluruh perubahan kode dan konfigurasi terbaru pada reposi
 
 ---
 
-## Ringkasan Pembaruan (2026-12-20) — Audio / Mic Cry Detection
+## Ringkasan Pembaruan (2026-12-20) — Audio / Mic Cry Detection & Camera MP4 Fix
 
 | File | Perubahan |
 | :--- | :--- |
+| `raspberry-pi/camera/camera_service.py` | Memperbaiki bug Linux (`ValueError: flush of closed file`) pada `Recorder.stop()` akibat pemanggilan `proc.stdin.close()` sebelum `proc.communicate()` yang menggagalkan perubahan nama `.part` menjadi `.mp4`, serta menambahkan pemulihan otomatis file `rec_*.part` yang sudah utuh menjadi `.mp4` saat layanan start. |
 | `raspberry-pi/cry-recognition/two_stage_model.py` | Menyinkronkan `cry_threshold` dari `config.yaml` ke `TwoStageModel` (memicu `label: cry` sekaligus inferensi alasan Stage 2 pada ambang yang sama), serta menambahkan atribut kompatibilitas (`interp`, `out`, `labels`, `features()`, `Plan.type`) untuk `inspect_model.py`. |
 | `raspberry-pi/cry-recognition/cry_service.py` | Mengganti `AudioRing` dari `deque` float Python menjadi *circular buffer* NumPy `float32` berkapasitas tetap; menambahkan fallback *sample rate* dan *channel* (`mono → stereo` dengan downmix otomatis) pada `open_stream()`; serta meneruskan `cry_threshold` saat inisialisasi model 2-tahap. |
 | `raspberry-pi/cry-recognition/mic_select.py` | Menambahkan opsi `refresh_idle=True` saat menunggu mikrofon (mode fallback ALSA tanpa PipeWire) agar *hot-plug* mikrofon USB terdeteksi tanpa mengganggu stream aktif. |
 | `raspberry-pi/cry-recognition/inspect_model.py` | Memperbaiki kompatibilitas dengan `TwoStageModel` dan mengganti `librosa` dengan `soundfile` + `resample` bawaan `cry_service.py`. |
 | `audio_detector.py` | Memperbaiki `SyntaxError` argumen `--sr-in`, menambahkan fallback *sample rate* & stereo, serta pembersihan status MQTT (`crying: false` dan `offline`) saat dihentikan. |
-| `raspberry-pi/scripts/kirim_ke_pi.ps1` & `pasang_kiriman.sh` | Menyertakan `two_stage_model.py`, `mic_select.py`, dan `inspect_model.py` ke daftar deploy serta memeriksa hash seluruh `raspberry-pi/cry-recognition/*.py` untuk auto-restart layanan `cry-recognition`. |
+| `raspberry-pi/scripts/kirim_ke_pi.ps1` & `pasang_kiriman.sh` | Menyertakan modul `cry-recognition` (`two_stage_model.py`, `mic_select.py`, `inspect_model.py`) serta `camera_service.py` ke paket deploy, disertai auto-restart `cry-recognition` dan `incubator-camera` saat filenya berubah. |
 
 ---
 

@@ -113,6 +113,7 @@ TXT
 # ---------------------------------------------------------------------
 step "Menyalin file proyek ke repo"
 cry_before=$(md5sum "$REPO"/raspberry-pi/cry-recognition/*.py 2>/dev/null | md5sum | cut -d' ' -f1 || true)
+cam_before=$(md5sum "$REPO/raspberry-pi/camera/camera_service.py" 2>/dev/null | cut -d' ' -f1 || true)
 n_new=0; n_upd=0; n_same=0
 for f in "${FILES[@]}"; do
   if [[ ! -f "$REPO/$f" ]]; then
@@ -206,6 +207,18 @@ elif systemctl --user cat cry-recognition >/dev/null 2>&1; then
   journalctl --user -u cry-recognition -n 6 --no-pager -o cat || true
 else
   echo "Layanan cry-recognition belum terpasang; lewati."
+fi
+
+step "Layanan kamera (incubator-camera)"
+cam_after=$(md5sum "$REPO/raspberry-pi/camera/camera_service.py" 2>/dev/null | cut -d' ' -f1 || true)
+if [[ "$cam_before" == "$cam_after" ]]; then
+  echo "camera_service.py tidak berubah; layanan tidak dijalankan ulang."
+elif systemctl cat incubator-camera >/dev/null 2>&1; then
+  sudo systemctl restart incubator-camera
+  sleep 2
+  echo "incubator-camera: $(systemctl is-active incubator-camera)"
+else
+  echo "Layanan incubator-camera belum terpasang; lewati."
 fi
 
 step "Layanan fsm"
